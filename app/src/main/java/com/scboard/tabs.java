@@ -17,6 +17,7 @@ final class Tabs extends View {
 
     Tabs(Context c, Skin skin, String first, String second, int selected, java.util.function.IntConsumer pick) {
         super(c);
+        paint.setTypeface(Fonts.get(c));
         this.skin = skin;
         this.pick = pick;
         names = new String[]{first, second};

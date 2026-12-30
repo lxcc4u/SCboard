@@ -36,9 +36,10 @@ public class settingsactivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
+        Smooth.force(this);
         super.onCreate(state);
         prefs = getSharedPreferences("l", MODE_PRIVATE);
-        if (state == null && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 3);
+        if (android.os.Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::askExit);
         Theme.tidy(prefs);
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -52,18 +53,58 @@ public class settingsactivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.addView(top, new LinearLayout.LayoutParams(-1, -2));
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        FrameLayout body = new FrameLayout(this);
+        body.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
         page.setOnApplyWindowInsetsListener((v, i) -> {
             v.setPadding(Ui.dp(this, 18), i.getSystemWindowInsetTop() + Ui.dp(this, 18), Ui.dp(this, 18), 0);
-            scroll.setPadding(0, 0, 0, Ui.dp(this, 24) + i.getSystemWindowInsetBottom());
+            page.setPadding(0, v.getPaddingTop(), 0, 0);
+            top.setPadding(Ui.dp(this, 18), 0, Ui.dp(this, 18), Ui.dp(this, 8));
+            list.setPadding(Ui.dp(this, 18), 0, Ui.dp(this, 18), 0);
+            list.setClipToPadding(false);
+            ((FrameLayout.LayoutParams) nav.getLayoutParams()).bottomMargin = i.getStableInsetBottom() + Ui.dp(this, 18);
+            nav.requestLayout();
             return i;
         });
         page.setPadding(Ui.dp(this, 18), Ui.dp(this, 48), Ui.dp(this, 18), 0);
-        scroll.setPadding(0, 0, 0, Ui.dp(this, 24));
+        scroll.setPadding(0, 0, 0, Ui.dp(this, 120));
         scroll.setClipToPadding(false);
+        nav = new GlassNav(this);
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-1, Ui.dp(this, 76), Gravity.BOTTOM);
+        low.bottomMargin = Ui.dp(this, 18);
+        low.leftMargin = low.rightMargin = Ui.dp(this, 18);
+        body.addView(nav, low);
+        page.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            android.graphics.Rect seen = new android.graphics.Rect();
+            page.getWindowVisibleDisplayFrame(seen);
+            boolean typing = page.getRootView().getHeight() - seen.bottom > page.getRootView().getHeight() * 0.15f;
+            if (android.os.Build.VERSION.SDK_INT >= 30 && page.getRootWindowInsets() != null) typing |= page.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime());
+            int want = typing ? View.GONE : View.VISIBLE;
+            if (nav.getTag() == null ? want != nav.getVisibility() : (int) nav.getTag() != want) {
+                nav.setTag(want);
+                nav.animate().cancel();
+                if (want != View.VISIBLE) nav.setVisibility(View.GONE);
+                else if (!prefs.getBoolean("anim", true)) nav.setVisibility(View.VISIBLE);
+                else {
+                    nav.setVisibility(View.VISIBLE);
+                    nav.setAlpha(0f);
+                    nav.setTranslationY(Ui.dp(this, 40));
+                    nav.animate().alpha(1f).translationY(0f).setStartDelay(280).setDuration(420).setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
+                }
+            }
+        });
         setContentView(page);
+        videoAt = prefs.getInt("videoat", 0);
+        introOn = state == null;
+        if (introOn) WallThumb.live = false;
+        if (introOn) Intro.play(this, this::reveal);
+        getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD), false, keyboards);
+        getWindow().getDecorView().getViewTreeObserver().addOnPreDrawListener(() -> {
+            steer();
+            return true;
+        });
         snowLayer = new SnowLayer(this);
-        addContentView(snowLayer, new FrameLayout.LayoutParams(-1, -1));
+        ((android.view.ViewGroup) findViewById(android.R.id.content)).addView(snowLayer, 0, new FrameLayout.LayoutParams(-1, -1));
         try {
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
@@ -74,13 +115,25 @@ public class settingsactivity extends Activity {
 
     @Override
     protected void onResume() {
+        Smooth.force(this);
         Updater.check(this, () -> runOnUiThread(() -> {
             draw();
-            Updater.offer(this, skin);
+            if (!introOn) Updater.offer(this, skin);
         }));
         super.onResume();
         if (list != null) draw();
-        if (skin != null) Updater.offer(this, skin);
+        settle();
+        if (skin != null && !introOn) Updater.offer(this, skin);
+        if (skin != null && getIntent().getBooleanExtra("update", false)) {
+            getIntent().removeExtra("update");
+            Updater.popup(this, skin);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     private Bitmap backdrop;
@@ -98,27 +151,14 @@ public class settingsactivity extends Activity {
     }
 
     private void applySkin() {
-        boolean wall = Walls.app(this).exists();
-        skin = new Skin(this, prefs.getInt("theme", 0), wall);
-        Bitmap w = wall ? appWall() : null;
-        if (wall && w == null) skin = new Skin(this, prefs.getInt("theme", 0), false);
+        skin = new Skin(this, 3, false);
         Spin.tint(skin);
-        if (glass == null) {
-            glass = new GlassDrawable(skin, w, 0f, getResources().getDisplayMetrics().density);
-            getWindow().setBackgroundDrawable(glass);
-        } else glass.set(skin, w);
-        glass.spinner = true;
-        File moving = wall ? Walls.appMotion(this) : null;
-        long stamp = moving == null ? 0 : moving.lastModified();
-        if (stamp != movingStamp) {
-            movingStamp = stamp;
-            glass.motion(this, moving);
-        }
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF000000));
         int flags = skin.dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         scroll.setSystemUiVisibility(flags);
     }
 
-    private void draw() {
+    private void fill() {
         final int keep = scroll.getScrollY();
         final int keepTheme = themeRow == null ? 0 : themeRow.getScrollX();
         final int keepCustom = customRow == null || popped != null ? 0 : customRow.getScrollX();
@@ -126,8 +166,10 @@ public class settingsactivity extends Activity {
         appRow = null;
         applySkin();
         snowLayer.set(prefs.getBoolean("appsnow", false), skin.dark);
-        list.removeAllViews();
+        snowLayer.behind(clip);
+        for (int i = list.getChildCount() - 1; i >= 0; i--) if (list.getChildAt(i) != clip) list.removeViewAt(i);
         header();
+        home();
 
         if (Updater.needed(this)) {
             TextView update = Ui.chip(this, skin, "Update available", true);
@@ -154,8 +196,11 @@ public class settingsactivity extends Activity {
         }
 
         LinearLayout setup = section("Get started");
-        setup.addView(action("1.  Enable SCboard", false, () -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))));
+        View first = action("1.  Enable SCboard", false, () -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+        first.setTag("Step");
+        setup.addView(first);
         setup.addView(action("2.  Choose SCboard as keyboard", true, () -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()));
+        if (!chosen() || prefs.getBoolean("pending", false)) return;
 
         LinearLayout look = section("Look");
         look.addView(label("Theme"));
@@ -171,14 +216,9 @@ public class settingsactivity extends Activity {
             Ui.press(chip);
             chip.setOnClickListener(v -> {
                 if (idx == prefs.getInt("theme", 0)) return;
-                Bitmap before = GenieFrame.capture(getWindow().getDecorView());
-                int[] at = new int[2];
-                v.getLocationInWindow(at);
-                float x = at[0] + v.getWidth() / 2f, y = at[1] + v.getHeight() / 2f;
                 prefs.edit().putInt("theme", idx).apply();
                 follow = true;
                 draw();
-                ThemeWave.play(this, before, x, y, Theme.wave(idx));
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 38));
             lp.rightMargin = Ui.dp(this, 6);
@@ -187,39 +227,47 @@ public class settingsactivity extends Activity {
         }
         hs.addView(dots);
         look.addView(hs);
-        look.addView(label("Keyboard height"));
-        LinearLayout hrow = new LinearLayout(this);
-        String[] hn = {"Short", "Normal", "Tall"};
-        int hcur = prefs.getInt("height", 1);
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            TextView chip = Ui.chip(this, skin, hn[i], i == hcur);
-            chip.setOnClickListener(v -> {
-                prefs.edit().putInt("height", idx).apply();
-                draw();
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.rightMargin = Ui.dp(this, 8);
-            hrow.addView(chip, lp);
-        }
-        look.addView(hrow);
+        final TextView tall = label("Keyboard height");
+        look.addView(tall);
+        android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(100);
+        bar.setProgress(prefs.getInt("hscale", new int[]{25, 54, 57}[Math.max(0, Math.min(2, prefs.getInt("height", 1)))]));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(skin.mark));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(skin.mark));
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar v, int value, boolean user) {
+                tall.setText(L.t(settingsactivity.this, "Keyboard height") + "  " + value + "%");
+                if (user) prefs.edit().putInt("hscale", value).apply();
+            }
+
+            public void onStartTrackingTouch(android.widget.SeekBar v) {
+            }
+
+            public void onStopTrackingTouch(android.widget.SeekBar v) {
+            }
+        });
+        tall.setText(L.t(this, "Keyboard height") + "  " + bar.getProgress() + "%");
+        look.addView(bar, new LinearLayout.LayoutParams(-1, Ui.dp(this, 40)));
         look.addView(toggle("Keyboard snow", "snow", false));
+        seek(look, "Snow speed", "snowspeed", 40);
 
         wallSection();
 
-        appSection();
         fading = null;
 
         LinearLayout kb = section("Keyboard");
         kb.addView(toggle("Number row", "numrow", false));
-        kb.addView(choice("One-handed mode", "hand", 0, new int[]{0, 1, 2}, new String[]{"Off", "Right", "Left"}));
+        kb.addView(toggle("Menu bar", "menubar", true));
+        kb.addView(toggle("Close arrow", "closearrow", true));
+        kb.addView(choice("One handed mode", "hand", 0, new int[]{0, 1, 2}, new String[]{"Off", "Right", "Left"}));
         kb.addView(toggle("Auto capitalize", "autocap", false));
         kb.addView(toggle("Word suggestions", "predict", true));
         kb.addView(toggle("Double space for period", "dotspace", true));
         kb.addView(toggle("Key preview", "preview", true));
         kb.addView(toggle("Animation", "anim", true));
+        seek(kb, "Animation speed", "animspeed", 85);
         kb.addView(toggle("Liquid glass", "glass", true));
-        kb.addView(toggle("Show page behind keyboard on search", "behind", true));
+        kb.addView(toggle("Show page behind keyboard on search", "behind", false));
         kb.addView(action("Check phone blur", false, this::checkBlur));
         LinearLayout sounds = new LinearLayout(this);
         sounds.setOrientation(LinearLayout.VERTICAL);
@@ -244,12 +292,15 @@ public class settingsactivity extends Activity {
         sg.addView(cycle("Long press delay", "hold", 360, new int[]{250, 360, 500}, " ms"));
         moreApps();
 
-        contact();
 
         developer();
 
+        LinearLayout app = section("App");
+        app.addView(toggle("App snow", "appsnow", false));
+
         LinearLayout test = section("Try typing");
         EditText et = new EditText(this);
+        et.setTypeface(Fonts.get(this));
         et.setHint(L.t(this, "Type here"));
         et.setHintTextColor(skin.sub);
         et.setTextColor(skin.text);
@@ -363,40 +414,6 @@ public class settingsactivity extends Activity {
         return add;
     }
 
-    private void appSection() {
-        LinearLayout box = section("App wallpaper");
-        boolean custom = Walls.app(this).exists();
-        if (custom && prefs.getString("apppast", "").isEmpty()) prefs.edit().putString("apppast", Walls.remember(this, true)).apply();
-        final boolean open = custom || appOpen;
-        final boolean[] locked = {!open};
-        android.widget.FrameLayout gate = new android.widget.FrameLayout(this) {
-            @Override
-            public boolean onInterceptTouchEvent(android.view.MotionEvent e) {
-                return locked[0];
-            }
-        };
-        box.addView(new Tabs(this, skin, L.t(this, "Default"), L.t(this, "Custom"), open ? 1 : 0, at -> {
-            appOpen = at == 1;
-            locked[0] = !appOpen;
-            gate.animate().alpha(appOpen ? 1f : 0.35f).setDuration(260).start();
-            if (!appOpen && Walls.app(this).exists()) {
-                Walls.clearApp(this);
-                prefs.edit().remove("apppast").apply();
-                backdrop = null;
-                list.postDelayed(() -> {
-                    if (!isDestroyed()) draw();
-                }, 280);
-            }
-        }), new LinearLayout.LayoutParams(-1, Ui.dp(this, 46)));
-        LinearLayout inside = new LinearLayout(this);
-        inside.setOrientation(LinearLayout.VERTICAL);
-        inside.setPadding(0, Ui.dp(this, 8), 0, 0);
-        appRow = past(inside, addTile(this::pickApp), true, custom ? prefs.getString("apppast", "") : null);
-        gate.addView(inside);
-        gate.setAlpha(open ? 1f : 0.35f);
-        box.addView(gate, new LinearLayout.LayoutParams(-1, -2));
-        box.addView(toggle("App snow", "appsnow", false));
-    }
 
     private HorizontalScrollView past(LinearLayout box, View first, boolean app, String current) {
         HorizontalScrollView side = new HorizontalScrollView(this);
@@ -532,27 +549,360 @@ public class settingsactivity extends Activity {
     }
 
     private void enter() {
-        if (entered) return;
+        if (entered || introOn) return;
         entered = true;
+        int order = 0;
         for (int i = 0; i < list.getChildCount(); i++) {
             View v = list.getChildAt(i);
+            if (v.getVisibility() != View.VISIBLE) continue;
             v.setAlpha(0f);
-            v.setTranslationY(Ui.dp(this, 16));
-            v.animate().alpha(1f).translationY(0f).setStartDelay(Math.min(i, 8) * 40L).setDuration(280)
+            v.animate().alpha(1f).setStartDelay(Math.min(order++, 8) * 40L).setDuration(280)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
         }
     }
 
+    private int tab;
+    private View clip;
+    private final int[] kept = new int[3];
+
+    private boolean chosen() {
+        String current = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        return current != null && current.startsWith(getPackageName() + "/");
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        steer();
+        if (!focused || list == null || skin == null) return;
+        if (prefs.getBoolean("anim", true) && !prefs.getBoolean("pending", false)) android.transition.TransitionManager.beginDelayedTransition(list, new android.transition.AutoTransition().setDuration(300));
+        arrange();
+    }
+    private GlassNav nav;
+
+    private void draw() {
+        fill();
+        arrange();
+    }
+
+    private boolean enterShown, setupShown;
+
+    private void arrange() {
+        boolean chosen = chosen();
+        if (!chosen) {
+            prefs.edit().putBoolean("pending", true).apply();
+            enterShown = false;
+        }
+        boolean pending = prefs.getBoolean("pending", false);
+        boolean fresh = pending;
+        top.setVisibility(fresh ? View.GONE : View.VISIBLE);
+        View setup = null;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            Object tag = v.getTag();
+            String name = tag == null ? "Home" : tag.toString();
+            if (name.equals("Get started")) {
+                setup = v;
+                continue;
+            }
+            if (fresh) tab = 0;
+            int at = name.equals("Home") || name.equals("Look") || name.equals("Developer") ? 0
+                : java.util.Arrays.asList("Language", "More apps", "Contact", "App", "Try typing").contains(name) ? 2 : 1;
+            v.setVisibility((!fresh || v == hello) && at == tab ? View.VISIBLE : View.GONE);
+        }
+        if (setup != null) {
+            if (hello.getParent() == list && list.indexOfChild(setup) != list.indexOfChild(hello) + 1) {
+                list.removeView(setup);
+                list.addView(setup, list.indexOfChild(hello) + 1);
+            }
+            setup.setVisibility(pending && (fresh || tab == 0) ? View.VISIBLE : View.GONE);
+            boolean shown = setup.getVisibility() == View.VISIBLE;
+            if (shown && !setupShown) {
+                Fade.enter(setup, 0);
+            }
+            setupShown = shown;
+            enter(setup, pending && chosen);
+        }
+        nav.pick = this::open;
+        nav.setAlpha(fresh ? 0f : 1f);
+        nav.setEnabled(!fresh);
+        nav.show(skin, tab, prefs.getBoolean("anim", true));
+    }
+
+    private void enter(View setup, boolean show) {
+        View old = setup.findViewWithTag("Join");
+        if (!show) {
+            if (old != null) ((android.view.ViewGroup) old.getParent()).removeView(old);
+            return;
+        }
+        if (old != null) return;
+        View step = setup.findViewWithTag("Step");
+        if (step == null) return;
+        Skin picked = new Skin(this, prefs.getInt("theme", 0), false);
+        TextView join = Ui.chip(this, skin, "Enter", true);
+        android.graphics.drawable.GradientDrawable back = new android.graphics.drawable.GradientDrawable();
+        back.setColor(picked.accent);
+        back.setCornerRadius(Ui.dp(this, 18));
+        join.setBackground(back);
+        join.setTextColor(picked.onAccent);
+        join.setTag("Join");
+        join.setOnClickListener(v -> join(setup));
+        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-1, Ui.dp(this, 54));
+        at.topMargin = Ui.dp(this, 8);
+        ((LinearLayout) step.getParent()).addView(join, at);
+        if (!enterShown) {
+            join.setAlpha(0f);
+            join.animate().alpha(1f).setDuration(600).start();
+        }
+        enterShown = true;
+    }
+
+    private void open(int to) {
+        if (to == tab || prefs.getBoolean("pending", false)) return;
+        kept[tab] = scroll.getScrollY();
+        Runnable change = () -> {
+            tab = to;
+            arrange();
+            scroll.post(() -> scroll.scrollTo(0, kept[to]));
+        };
+        if (prefs.getBoolean("anim", true)) Fade.cross(scroll, change);
+        else change.run();
+    }
+
+    private void join(View setup) {
+        if (!chosen()) {
+            arrange();
+            return;
+        }
+        Runnable change = () -> {
+            enterShown = false;
+            prefs.edit().putBoolean("joined", true).putBoolean("pending", false).apply();
+            tab = 0;
+            entered = false;
+            draw();
+            scroll.scrollTo(0, 0);
+        };
+        if (!prefs.getBoolean("anim", true)) {
+            change.run();
+            settle();
+            return;
+        }
+        if (joining) return;
+        joining = true;
+        View page = (View) top.getParent();
+        Fade.leave(page, () -> page.post(() -> {
+            if (android.os.Build.VERSION.SDK_INT >= 31) page.setRenderEffect(null);
+            joining = false;
+            change.run();
+            Fade.after(page, this::settle);
+        }));
+    }
+
+    private boolean joining;
+
+    private boolean introOn, live;
+
+    void settle() {
+        getWindow().getDecorView().post(() -> {
+            if (live || introOn || joining || isFinishing() || !Updater.greeted(this) || prefs.getBoolean("pending", false)) return;
+            live = true;
+            WallThumb.live = true;
+        });
+    }
+    private android.media.MediaPlayer banner;
+
+    private final android.database.ContentObserver keyboards = new android.database.ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
+        @Override
+        public void onChange(boolean self) {
+            if (list != null && skin != null) arrange();
+        }
+    };
+
+    private void steer() {
+        if (banner == null) return;
+        boolean run = !introOn && tab == 0 && clip != null && clip.isShown() && hasWindowFocus()
+            && !prefs.getBoolean("pending", false) && !Updater.covering(this);
+        try {
+            if (run && !banner.isPlaying()) banner.start();
+            else if (!run && banner.isPlaying()) {
+                banner.pause();
+                keep(banner);
+            }
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
+    private void keep(android.media.MediaPlayer from) {
+        videoAt = from.getCurrentPosition();
+        prefs.edit().putInt("videoat", videoAt).apply();
+    }
+
+    private void reveal() {
+        introOn = false;
+        if (list != null) list.invalidate();
+        if (skin != null && !isFinishing()) Updater.offer(this, skin);
+        if (!Updater.covering(this)) arrive();
+    }
+
+    void arrive() {
+        if (hello == null) return;
+        settle();
+        if (!prefs.getBoolean("pending", false)) {
+            entered = false;
+            enter();
+            return;
+        }
+        Fade.enter(hello, 0);
+        View setup = list.findViewWithTag("Get started");
+        if (setup != null) Fade.enter(setup, 120);
+    }
+
+    private void seek(LinearLayout into, String title, final String key, int def) {
+        final TextView name = label(title);
+        final String base = name.getText().toString();
+        name.setText(base + "  " + prefs.getInt(key, def) + "%");
+        into.addView(name);
+        android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(100);
+        bar.setProgress(prefs.getInt(key, def));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(skin.mark));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(skin.mark));
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar v, int value, boolean user) {
+                name.setText(base + "  " + value + "%");
+                if (user) prefs.edit().putInt(key, value).apply();
+            }
+
+            public void onStartTrackingTouch(android.widget.SeekBar v) {
+            }
+
+            public void onStopTrackingTouch(android.widget.SeekBar v) {
+            }
+        });
+        into.addView(bar, new LinearLayout.LayoutParams(-1, Ui.dp(this, 40)));
+    }
+    private LinearLayout plate() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12));
+        box.setBackground(new LensCard(this, 34));
+        return box;
+    }
+    private int videoAt;
+    private TextView hello;
+
+    private View video() {
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this) {
+            @Override
+            protected void onMeasure(int across, int down) {
+                int tall = Math.round(View.MeasureSpec.getSize(across) * 560f / 1280f);
+                super.onMeasure(across, View.MeasureSpec.makeMeasureSpec(tall, View.MeasureSpec.EXACTLY));
+            }
+        };
+        android.view.TextureView screen = new android.view.TextureView(this);
+        Spin wheel = new Spin(this, skin);
+        screen.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            private android.media.MediaPlayer player;
+
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture t, int w, int h) {
+                    try (android.content.res.AssetFileDescriptor file = getAssets().openFd("banner.mp4")) {
+                        player = new android.media.MediaPlayer();
+                        player.setDataSource(file.getFileDescriptor(), file.getStartOffset(), file.getLength());
+                        player.setSurface(new android.view.Surface(t));
+                        player.setVolume(0f, 0f);
+                        player.setLooping(true);
+                        player.setOnErrorListener((source, what, extra) -> {
+                            wheel.setVisibility(View.GONE);
+                            return true;
+                        });
+                        player.setOnPreparedListener(ready -> {
+                            ready.seekTo(videoAt, android.media.MediaPlayer.SEEK_CLOSEST);
+                            banner = ready;
+                            steer();
+                        });
+                        player.prepareAsync();
+                    } catch (java.io.IOException ignored) {
+                        wheel.setVisibility(View.GONE);
+                    }
+            }
+
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture t, int w, int h) {
+            }
+
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) {
+                wheel.setVisibility(View.VISIBLE);
+                if (player != null) {
+                    if (banner == player) {
+                        keep(player);
+                        banner = null;
+                    }
+                    player.release();
+                }
+                player = null;
+                return true;
+            }
+
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) {
+                wheel.setVisibility(View.GONE);
+            }
+        });
+        screen.setOpaque(false);
+        android.graphics.Paint blend = new android.graphics.Paint();
+        blend.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SCREEN));
+        screen.setLayerPaint(blend);
+        frame.addView(screen, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        frame.addView(wheel, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        final float round = Ui.dp(this, 30);
+        frame.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), round);
+            }
+        });
+        frame.setClipToOutline(true);
+        return frame;
+    }
+
+    private void home() {
+        if (hello == null) {
+            hello = Ui.text(this, skin, "", 28f, skin.text);
+            hello.setTag("Home");
+            hello.getPaint().setFakeBoldText(true);
+            hello.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), 0, 0);
+            hello.setIncludeFontPadding(false);
+        }
+        if (clip == null && chosen() && !prefs.getBoolean("pending", false)) {
+            clip = video();
+            snowLayer.behind(clip);
+            LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(-1, -2);
+            wide.topMargin = wide.bottomMargin = Ui.dp(this, 10);
+            list.addView(clip, wide);
+        }
+        if (hello.getParent() == null) list.addView(hello, list.indexOfChild(clip) + 1, new LinearLayout.LayoutParams(-1, -2));
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        hello.setText(L.t(this, hour >= 4 && hour < 11 ? "Good morning" : hour >= 11 && hour < 18 ? "Good afternoon" : "Good evening"));
+    }
+
     private void header() {
         LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setGravity(Gravity.TOP);
         LinearLayout names = new LinearLayout(this);
         names.setOrientation(LinearLayout.VERTICAL);
         TextView title = Ui.text(this, skin, "SCboard", 30f, skin.text);
+        android.graphics.drawable.Drawable logo = getApplicationInfo().loadIcon(getPackageManager());
+        logo.setBounds(0, 0, Ui.dp(this, 38), Ui.dp(this, 38));
+        title.setCompoundDrawables(logo, null, null, null);
+        title.setCompoundDrawablePadding(Ui.dp(this, 10));
+        title.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        title.setIncludeFontPadding(false);
+        title.setMinHeight(Ui.dp(this, 46));
         title.getPaint().setFakeBoldText(true);
         names.addView(title);
         try {
-            names.addView(Ui.text(this, skin, "v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName, 12f, skin.sub));
+            TextView version = Ui.text(this, skin, "v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName, 12f, skin.sub);
+            version.setPadding(Ui.dp(this, 48), 0, 0, 0);
+            names.addView(version);
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
         }
         head.addView(names, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -573,6 +923,18 @@ public class settingsactivity extends Activity {
         Updater.from(button);
         button.setOnClickListener(v -> Updater.panel(this, skin));
         head.addView(button, new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46)));
+        TextView help = Ui.text(this, skin, "?", 18f, skin.text);
+        help.setGravity(Gravity.CENTER);
+        help.setContentDescription(L.t(this, "Help"));
+        android.graphics.drawable.GradientDrawable ring = Ui.solid(this, 0x14FFFFFF, 15);
+        ring.setStroke(Ui.dp(this, 2), skin.text);
+        help.setBackground(ring);
+        Ui.press(help);
+        help.setOnClickListener(v -> HelpPage.show(this, skin, () -> mail("Contact")));
+        LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 30));
+        side.leftMargin = Ui.dp(this, 4);
+        side.topMargin = Ui.dp(this, 8);
+        head.addView(help, side);
         top.removeAllViews();
         top.addView(head, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -587,18 +949,19 @@ public class settingsactivity extends Activity {
         name.getPaint().setFakeBoldText(true);
         name.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 8));
         box.addView(name);
-        social(box, "WhatsApp channel", WHATSAPP);
-        social(box, "TikTok", TIKTOK);
-        social(box, "Telegram", TELEGRAM);
+        LinearLayout links = new LinearLayout(this);
+        social(links, "WhatsApp", WHATSAPP);
+        social(links, "TikTok", TIKTOK);
+        social(links, "Telegram", TELEGRAM);
+        box.addView(links, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void social(LinearLayout box, String label, String url) {
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14));
-        row.setBackground(Ui.card(this, skin, 18));
-        row.addView(Ui.text(this, skin, label, 15f, skin.text), new LinearLayout.LayoutParams(0, -2, 1f));
-        row.addView(Ui.text(this, skin, "\u203a", 24f, skin.mark));
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(0, Ui.dp(this, 18), 0, Ui.dp(this, 18));
+        row.setBackground(Ui.card(this, skin, 30));
+        row.addView(Ui.text(this, skin, label, 15f, skin.text), new LinearLayout.LayoutParams(-2, -2));
         Ui.press(row);
         row.setOnClickListener(v -> {
             if (url.isEmpty()) {
@@ -612,7 +975,9 @@ public class settingsactivity extends Activity {
         });
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
         p.bottomMargin = Ui.dp(this, 6);
-        box.addView(row, p);
+        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1f);
+        cell.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+        box.addView(row, cell);
     }
 
     private static final String EMAIL = "ror43376@gmail.com";
@@ -674,10 +1039,26 @@ public class settingsactivity extends Activity {
     }
 
     private void mail(String tag) {
-        String info = "\n\n\nSCboard | " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " | Android " + android.os.Build.VERSION.RELEASE;
-        Uri uri = Uri.parse("mailto:" + EMAIL + "?subject=" + Uri.encode("[SCboard] " + tag) + "&body=" + Uri.encode(info));
+        String version = "";
         try {
-            startActivity(new Intent(Intent.ACTION_SENDTO, uri));
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+        }
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        String subject = "[SCboard] " + tag;
+        String info = L.t(this, "Hi developer,") + "\n\n\n\n" + L.t(this, "Device info") + ":"
+            + "\nApp        : SCboard v" + version
+            + "\nBrand      : " + android.os.Build.MANUFACTURER
+            + "\nModel      : " + android.os.Build.MODEL
+            + "\nAndroid    : " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")"
+            + "\nScreen     : " + m.widthPixels + " x " + m.heightPixels + " (" + m.densityDpi + " dpi)"
+            + "\nLanguage   : " + java.util.Locale.getDefault().toLanguageTag();
+        Intent send = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + EMAIL + "?subject=" + Uri.encode(subject) + "&body=" + Uri.encode(info)));
+        send.putExtra(Intent.EXTRA_EMAIL, new String[]{EMAIL});
+        send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        send.putExtra(Intent.EXTRA_TEXT, info);
+        try {
+            startActivity(send);
         } catch (android.content.ActivityNotFoundException e) {
             ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("email", EMAIL));
             Notice.show(this, skin, "No email app found. Address copied.", true);
@@ -685,17 +1066,19 @@ public class settingsactivity extends Activity {
     }
 
     private LinearLayout section(String name) {
-        TextView t = Ui.text(this, skin, name, 13f, skin.sub);
+        LinearLayout card = plate();
+        card.setGravity(Gravity.NO_GRAVITY);
+        card.setTag(name);
+        TextView t = Ui.text(this, skin, name, 16f, skin.text);
         t.getPaint().setFakeBoldText(true);
-        t.setPadding(0, Ui.dp(this, 26), 0, Ui.dp(this, 10));
-        list.addView(t);
+        t.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), 0, Ui.dp(this, 10));
+        card.addView(t, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
-        android.graphics.drawable.GradientDrawable panel = Ui.solid(this, skin.text & 0x00FFFFFF | 0x0A000000, 22);
-        panel.setStroke(Ui.dp(this, 1), skin.hair);
-        box.setBackground(panel);
-        list.addView(box, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(box, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-1, -2);
+        at.setMargins(0, Ui.dp(this, 12), 0, 0);
+        list.addView(card, at);
         return box;
     }
 
@@ -863,7 +1246,55 @@ public class settingsactivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (!Updater.back()) super.onBackPressed();
+        if (!Updater.back()) askExit();
+    }
+
+    private android.app.Dialog leaving;
+
+    private void askExit() {
+        if (isFinishing() || leaving != null && leaving.isShowing()) return;
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this, 18), Ui.dp(this, 22), Ui.dp(this, 18), Ui.dp(this, 18));
+        android.graphics.drawable.GradientDrawable panel = Ui.solid(this, 0xFF000000, 24);
+        panel.setStroke(Ui.dp(this, 1), 0xFF2A2A2E);
+        card.setBackground(panel);
+        TextView title = Ui.text(this, skin, "Exit SCboard?", 20f, 0xFFFFFFFF);
+        title.getPaint().setFakeBoldText(true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, 0, 0, Ui.dp(this, 20));
+        card.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout row = new LinearLayout(this);
+        row.addView(answer("No", false, dialog::dismiss), new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1f));
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1f);
+        right.leftMargin = Ui.dp(this, 12);
+        row.addView(answer("Yes", true, () -> {
+            dialog.dismiss();
+            finish();
+        }), right);
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        dialog.setContentView(card);
+        android.view.Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        window.setDimAmount(0.7f);
+        leaving = dialog;
+        dialog.show();
+        if (prefs.getBoolean("anim", true)) Fade.enter(card, 0);
+        window.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 72), Ui.dp(this, 360)), -2);
+    }
+
+    private TextView answer(String text, boolean white, Runnable action) {
+        TextView button = Ui.text(this, skin, text, 15f, white ? 0xFF000000 : 0xFFFFFFFF);
+        button.getPaint().setFakeBoldText(true);
+        button.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable back = Ui.solid(this, white ? 0xFFFFFFFF : 0xFF000000, 14);
+        if (!white) back.setStroke(Ui.dp(this, 1), 0xFF3A3A40);
+        button.setBackground(back);
+        Ui.press(button);
+        button.setOnClickListener(v -> action.run());
+        return button;
     }
 
     private void pickWall() {
@@ -895,8 +1326,7 @@ public class settingsactivity extends Activity {
         waiting = new android.app.Dialog(this);
         waiting.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         waiting.setCancelable(false);
-        int pick = prefs.getInt("theme", 0);
-        Spin wheel = new Spin(this, skin.black ? Color.WHITE : Theme.wave(pick));
+        Spin wheel = new Spin(this, skin);
         waiting.setContentView(wheel, new ViewGroup.LayoutParams(Ui.dp(this, 72), Ui.dp(this, 72)));
         android.view.Window w = waiting.getWindow();
         w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -907,12 +1337,16 @@ public class settingsactivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (banner != null) keep(banner);
         if (glass != null) glass.stop();
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        if (leaving != null && leaving.isShowing()) leaving.dismiss();
+        leaving = null;
+        getContentResolver().unregisterContentObserver(keyboards);
         if (waiting != null && waiting.isShowing()) waiting.dismiss();
         waiting = null;
         if (asking != null && asking.isShowing()) asking.dismiss();

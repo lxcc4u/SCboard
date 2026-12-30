@@ -6,13 +6,15 @@ import android.graphics.Color;
 final class Skin {
     final Theme.P p;
     final boolean dark, wall;
-    boolean black;
-    final int text, sub, accent, onAccent, mark;
-    final int keyTop, keyBot, fnTop, fnBot, rimTop, rimMid, rimBot, shadow, bubble, cardTop, cardBot, hair;
+    boolean black, mono;
+    int ink, inkSub;
+    int text, sub;
+    final int accent, onAccent, mark;
+    int keyTop, keyBot, fnTop, fnBot, rimTop, rimMid, rimBot, shadow, bubble, pop, cardTop, cardBot, hair;
 
     Skin(Context c, int theme, boolean wall) {
         this.p = Theme.palette(theme);
-        black = p.name.equals("Obsidian");
+        black = p.name.equals("Dark");
         this.wall = wall;
         this.dark = p.dark || wall && !p.name.equals("Pure White");
         this.accent = p.accent;
@@ -46,9 +48,33 @@ final class Skin {
             bubble = 0xFFFFFFFF;
             hair = 0x2216202E;
         }
-        float solid = Math.max(0.25f, 1f - c.getSharedPreferences("l", Context.MODE_PRIVATE).getInt("keyclear", 30) / 100f);
-        cardTop = alpha(black ? 0xFF000000 : keyTop, solid);
-        cardBot = alpha(black ? 0xFF000000 : keyBot, solid);
+        if (black) {
+            keyTop = keyBot = 0xFF6B6B6B;
+            fnTop = fnBot = 0xFF464646;
+            shadow = 0x66000000;
+            bubble = 0xFF6B6B6B;
+        }
+        ink = text;
+        inkSub = sub;
+        mono = p.name.equals("Mauve") || p.name.equals("Noir Mauve");
+        if (mono) {
+            boolean night = p.dark;
+            keyTop = night ? 0xFFF6E9F2 : 0xFF2B2127;
+            keyBot = night ? 0xFFDFC8D8 : 0xFF140F13;
+            fnTop = night ? 0xFFD2B5C8 : 0xFF45353F;
+            fnBot = night ? 0xFFBC9BB0 : 0xFF2C2128;
+            ink = night ? 0xFF171015 : 0xFFF4E3EF;
+            inkSub = alpha(ink, 0.65f);
+            text = wall ? 0xFFFFFFFF : p.text;
+            sub = alpha(text, 0.68f);
+            hair = night ? 0x30FFFFFF : 0x26FFFFFF;
+            shadow = night ? 0x70000000 : 0x40301828;
+            bubble = night || wall ? 0xF4302329 : 0xFFFBF4F9;
+        }
+        pop = !dark && !p.name.equals("Pure White") ? mix(p.bottom, p.c, 0.35f) : bubble;
+        float solid = Math.max(0.25f, 1f - c.getSharedPreferences("l", Context.MODE_PRIVATE).getInt("keyclear", black ? 0 : 56) / 100f);
+        cardTop = alpha(black ? 0xFF000000 : mono ? bubble : keyTop, solid);
+        cardBot = alpha(black ? 0xFF000000 : mono ? bubble : keyBot, solid);
     }
 
     static int mix(int a, int b, float t) {

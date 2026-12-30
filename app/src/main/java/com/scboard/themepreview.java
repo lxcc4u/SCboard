@@ -30,7 +30,7 @@ final class ThemePreview extends View {
         float d = getResources().getDisplayMetrics().density;
         float w = getWidth() - d * 4f, top = d * 4f, h = getHeight() - top;
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new LinearGradient(0, top, 0, top + h, look.p.top, look.p.bottom, Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(0, top, 0, top + h, look.black ? 0xFF2B2B2B : look.p.top, look.black ? 0xFF2B2B2B : look.p.bottom, Shader.TileMode.CLAMP));
         c.drawRoundRect(0, top, w, top + h, d * 7f, d * 7f, p);
         p.setShader(null);
         float pad = d * 4f, unit = (w - pad * 2f) / 6f, row = (h - pad * 2f) / 4f;
@@ -41,7 +41,7 @@ final class ThemePreview extends View {
         }
         float y = top + pad + row * 3f;
         box(c, pad + unit, y + d * 0.6f, pad + unit * 4.4f, y + row - d * 0.2f, d * 1.5f, look.keyTop);
-        box(c, pad + unit * 4.8f, y + d * 0.6f, w - pad, y + row - d * 0.2f, d * 1.5f, look.accent);
+        box(c, pad + unit * 4.8f, y + d * 0.6f, w - pad, y + row - d * 0.2f, d * 1.5f, look.black ? look.fnTop : look.accent);
         if (on) {
             float r = d * 6.5f, cx = getWidth() - r, cy = r;
             p.setColor(look.mark);

@@ -9,7 +9,10 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 
@@ -52,6 +55,7 @@ final class Translator {
             Locale l = Locale.forLanguageTag(fix(code));
             String name = cap(l.getDisplayName(Locale.forLanguageTag(ui)));
             if (name.isEmpty()) name = code;
+            name = name.replace('-', ' ');
             list.add(new Lang(code, name));
         }
         Collections.sort(list, (a, b) -> a.name.compareToIgnoreCase(b.name));
@@ -71,33 +75,71 @@ final class Translator {
         return code;
     }
 
+    private static final Pattern WORD = Pattern.compile("(?<![\\p{L}\\p{N}@#/_.])\\p{L}+(?![\\p{L}\\p{N}@/_])(?!\\.\\p{L})");
+    private static final Pattern MARKER = Pattern.compile("(?iu)(?<![\\p{L}\\p{N}@#/_.])(gw|gue|gak|nggak|enggak|bgt|banget+|udah|yg|gimana|kalo|aja+)(?![\\p{L}\\p{N}@/_])(?!\\.\\p{L})");
+    private static final HashMap<String, String> SLANG = slang();
+
+    private static HashMap<String, String> slang() {
+        String pairs = "gw=saya gue=saya gua=saya lu=kamu lo=kamu elu=kamu lw=kamu gak=tidak ga=tidak gk=tidak nggak=tidak ngga=tidak enggak=tidak engga=tidak "
+            + "gausah=tidak_usah gabisa=tidak_bisa gatau=tidak_tahu bgt=sekali banget=sekali udah=sudah udh=sudah dah=sudah blm=belum blom=belum "
+            + "yg=yang dgn=dengan utk=untuk tuk=untuk krn=karena karna=karena tp=tapi tpi=tapi jd=jadi jg=juga jgn=jangan lg=lagi sm=sama ama=sama "
+            + "dr=dari pd=pada dlm=dalam bs=bisa bsa=bisa aja=saja aj=saja kalo=kalau klo=kalau klu=kalau gimana=bagaimana gmn=bagaimana "
+            + "knp=kenapa napa=kenapa emg=memang emang=memang gitu=begitu gtu=begitu gini=begini pengen=ingin pgn=ingin pingin=ingin "
+            + "bikin=buat liat=lihat tau=tahu cuma=hanya cuman=hanya doang=saja bgmn=bagaimana skrg=sekarang skrang=sekarang bsk=besok "
+            + "kmrn=kemarin kmren=kemarin org=orang trs=terus trus=terus msh=masih sdh=sudah byk=banyak bnyk=banyak sbg=sebagai "
+            + "hrs=harus kyk=seperti kayak=seperti kek=seperti makasih=terima_kasih mksh=terima_kasih";
+        HashMap<String, String> map = new HashMap<>();
+        for (String pair : pairs.split(" ")) {
+            int at = pair.indexOf('=');
+            map.put(pair.substring(0, at), pair.substring(at + 1).replace('_', ' '));
+        }
+        return map;
+    }
+
+    private static String squeeze(String word) {
+        int end = word.length();
+        char last = word.charAt(end - 1);
+        int run = 1;
+        while (run < end && word.charAt(end - 1 - run) == last) run++;
+        if (run >= 3 || run == 2 && "aiuthkpm".indexOf(last) >= 0) return word.substring(0, end - run + 1);
+        return word;
+    }
+
+    static String tidy(String text) {
+        Matcher m = WORD.matcher(text);
+        StringBuffer out = new StringBuffer();
+        while (m.find()) {
+            String word = m.group();
+            boolean shout = word.length() > 1 && word.equals(word.toUpperCase(Locale.ROOT));
+            if (!shout) {
+                String base = squeeze(word.toLowerCase(Locale.ROOT));
+                String plain = SLANG.get(base);
+                String next = plain != null ? plain : base;
+                if (!next.equalsIgnoreCase(word)) word = Character.isUpperCase(word.charAt(0)) ? cap(next) : next;
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(word));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
     static volatile String detected;
 
     static String translate(String text, String source, String target) throws IOException, JSONException {
         detected = null;
+        if (source.equals("id") || source.equals("auto") && MARKER.matcher(text).find()) {
+            text = tidy(text);
+            source = "id";
+        }
         try {
-            return google(text, source, target);
-        } catch (IOException | JSONException first) {
-            if (text.length() > 500) throw first;
-            URL url = new URL("https://api.mymemory.translated.net/get?langpair=" + (source.equals("auto") ? "Autodetect" : URLEncoder.encode(source, "UTF-8")) + "%7C" + URLEncoder.encode(target, "UTF-8") + "&q=" + URLEncoder.encode(text, "UTF-8"));
-            HttpURLConnection h = (HttpURLConnection) url.openConnection();
-            h.setConnectTimeout(8000);
-            h.setReadTimeout(10000);
-            try (java.util.Scanner in = new java.util.Scanner(h.getInputStream(), "UTF-8")) {
-                org.json.JSONObject o = new org.json.JSONObject(in.useDelimiter("\\A").next());
-                if (o.optInt("responseStatus") != 200) throw first;
-                org.json.JSONObject data = o.getJSONObject("responseData");
-                String guess = data.optString("detectedLanguage", "");
-                if (source.equals("auto") && !guess.isEmpty() && !guess.equals("null")) detected = guess;
-                return data.getString("translatedText");
-            } finally {
-                h.disconnect();
-            }
+            return google("translate.googleapis.com", text, source, target);
+        } catch (IOException | JSONException retry) {
+            return google("translate.google.com", text, source, target);
         }
     }
 
-    private static String google(String text, String source, String target) throws IOException, JSONException {
-        URL url = new URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + URLEncoder.encode(source, "UTF-8") + "&dt=t&tl=" + URLEncoder.encode(target, "UTF-8"));
+    private static String google(String host, String text, String source, String target) throws IOException, JSONException {
+        URL url = new URL("https://" + host + "/translate_a/single?client=gtx&sl=" + URLEncoder.encode(source, "UTF-8") + "&dt=t&tl=" + URLEncoder.encode(target, "UTF-8"));
         HttpURLConnection h = (HttpURLConnection) url.openConnection();
         try {
             h.setConnectTimeout(8000);

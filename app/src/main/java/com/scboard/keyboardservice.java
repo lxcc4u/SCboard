@@ -78,6 +78,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     };
 
     public void onCreate() {
+        setTheme(R.style.ImeQuiet);
         super.onCreate();
         prefs = getSharedPreferences("l", MODE_PRIVATE);
         Theme.tidy(prefs);
@@ -115,12 +116,14 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
     private String signature() {
         return L.code(this) + "|" + prefs.getInt("theme", 0) + "|" + prefs.getString("lang", "en") + "|" + Theme.wallStamp(this)
-            + "|" + prefs.getBoolean("numrow", false) + "|" + prefs.getInt("height", 1) + "|" + prefs.getBoolean("float", false);
+            + "|" + prefs.getBoolean("numrow", false) + "|" + prefs.getInt("height", 1) + "|" + prefs.getInt("hscale", -1) + "|" + prefs.getBoolean("float", false)
+            + "|" + prefs.getBoolean("menubar", true) + "|" + prefs.getBoolean("closearrow", true);
     }
 
     private Skin makeSkin() {
         boolean wall = new File(getFilesDir(), "wall").exists();
-        return new Skin(this, prefs.getInt("theme", 0), wall);
+        Skin made = new Skin(this, prefs.getInt("theme", 0), wall);
+        return made.black && wall ? new Skin(this, prefs.getInt("theme", 0), false) : made;
     }
 
     @Override
@@ -130,10 +133,13 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         skin = makeSkin();
         Bitmap wall = skin.wall ? Theme.wallpaper(this) : null;
         if (wall == null && skin.wall) skin = new Skin(this, prefs.getInt("theme", 0), false);
+        Spin.tint(skin);
         if (glass != null) glass.stop();
         glass = new GlassDrawable(skin, wall, corner(), getResources().getDisplayMetrics().density);
         glass.motion(this, skin.wall ? Walls.motion(this) : null);
         board = new boardview(this, this);
+        SnowLayer snowfall = new SnowLayer(this);
+        board.setSnowLayer(snowfall);
         board.setGlass(glass);
         board.setNumRow(prefs.getBoolean("numrow", false));
         board.setHeightPref(prefs.getInt("height", 1));
@@ -154,6 +160,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
             return i;
         });
         stage = new FrameLayout(this);
+        stage.addView(snowfall, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         stage.addView(board, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         host = new FrameLayout(this);
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, board.totalPx() - board.barPx());
@@ -162,7 +169,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         final FrameLayout panelHost = host;
         final boardview keys = board;
         keys.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int want = b - t - keys.barPx();
+            int want = b - t - ((FrameLayout.LayoutParams) panelHost.getLayoutParams()).topMargin;
             if (panelHost.getLayoutParams().height != want) panelHost.post(() -> {
                 panelHost.getLayoutParams().height = want;
                 panelHost.requestLayout();
@@ -325,7 +332,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
                 int room = (int) Math.max(v.getHeight() + lift, oldHeight + oldLift);
                 hold(room, floating() ? 0 : v.getHeight());
                 float top = v.getHeight() - (oldLift - lift) - oldHeight;
-                v.flow(before, oldLeft - windowLeft(), top, oldWidth, oldHeight, 560, () -> {
+                v.flow(before, oldLeft - windowLeft(), top, oldWidth, oldHeight, paced(560), () -> {
                     endMorph();
                     entering = false;
                     applyBlur();
@@ -376,6 +383,15 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
     private void jiggle(float dx, float dy) {
         if (prefs.getBoolean("anim", true) && animRoot instanceof GenieFrame) ((GenieFrame) animRoot).wobble(dx, dy);
+    }
+
+    private long paced(long ms) {
+        int s = Math.max(0, Math.min(100, prefs.getInt("animspeed", 85)));
+        float k;
+        if (s < 50) k = 6f - s * 0.1f;
+        else if (s <= 85) k = 1f;
+        else k = 1f - (s - 85) * (0.65f / 15f);
+        return Math.max(60L, (long) (ms * k));
     }
 
     private View dragRow() {
@@ -436,6 +452,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
+        Smooth.force(this);
         super.onStartInputView(info, restarting);
         place();
         boolean reset = !restarting || !shown;
@@ -509,6 +526,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
     @Override
     public void onFinishInputView(boolean finishing) {
+        behindField = false;
         focusApp();
         handler.removeCallbacks(refreshRun);
         closePanel(false);
@@ -772,6 +790,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
             brain.execute(() -> {
                 final java.util.ArrayList<String> words = predictor.suggest(c.prev, c.cur, c.capNext);
                 words.removeIf(predictor::foreign);
+                EmojiHint.add(words, c.cur.isEmpty() ? c.prev : c.cur);
                 handler.post(() -> {
                     if (turn == suggestTurn && board != null) board.setSuggestions(words);
                 });
@@ -803,7 +822,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
                 }
                 if (!clipUsed && now - clipAt < 600000) {
                     clipItem = top;
-                    String text = top.video() ? "Video" : top.media() ? "Screenshot" : top.t.replace('\n', ' ').trim();
+                    String text = top.video() ? L.t(keyboardservice.this, "Video") : top.media() ? L.t(keyboardservice.this, "Screenshot") : top.t.replace('\n', ' ').trim();
                     clipLabel = text.length() > 80 ? text.substring(0, 80) : text;
                     if (clipLabel.isEmpty()) clipLabel = null;
                     if (top.media()) {
@@ -890,26 +909,38 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         }
         if (searching) erase(searchField);
         else if (boxInput != null) erase(translateBar.box);
-        else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+        else wipe();
         scheduleRefresh();
     }
 
-    @Override
-    public void backspaceWord() {
+    private void wipe() {
         InputConnection ic = getCurrentInputConnection();
+        EditorInfo info = getCurrentInputEditorInfo();
         if (ic == null) return;
-        CharSequence sel = ic.getSelectedText(0);
-        if (sel != null && sel.length() > 0) {
-            backspace();
+        CharSequence picked = ic.getSelectedText(0);
+        CharSequence left = ic.getTextBeforeCursor(32, 0);
+        if (info == null || info.inputType == InputType.TYPE_NULL || (picked != null && picked.length() > 0) || left == null || left.length() == 0) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
             return;
         }
-        CharSequence t = ic.getTextBeforeCursor(40, 0);
-        if (t == null || t.length() == 0) return;
-        int n = t.length(), i = n;
-        while (i > 0 && Character.isWhitespace(t.charAt(i - 1))) i--;
-        while (i > 0 && !Character.isWhitespace(t.charAt(i - 1))) i--;
-        ic.deleteSurroundingText(Math.max(1, n - i), 0);
-        scheduleRefresh();
+        android.icu.text.BreakIterator marks = android.icu.text.BreakIterator.getCharacterInstance();
+        marks.setText(left.toString());
+        int start = marks.preceding(left.length());
+        ic.deleteSurroundingText(left.length() - Math.max(0, start), 0);
+    }
+
+    @Override
+    public boolean canDelete() {
+        if (searching) return searchField.getSelectionEnd() > 0;
+        if (boxInput != null) return translateBar.box.getSelectionEnd() > 0;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return false;
+        EditorInfo info = getCurrentInputEditorInfo();
+        if (info == null || info.inputType == InputType.TYPE_NULL) return true;
+        CharSequence picked = ic.getSelectedText(0);
+        if (picked != null && picked.length() > 0) return true;
+        CharSequence left = ic.getTextBeforeCursor(2, 0);
+        return left != null && left.length() > 0;
     }
 
     @Override
@@ -987,6 +1018,14 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         return side != null && side.length() == 0;
     }
 
+    private void commitSpaced(InputConnection ic, String text) {
+        CharSequence after = ic.getTextAfterCursor(1, 0);
+        ic.beginBatchEdit();
+        if (after != null && after.length() > 0 && after.charAt(0) == ' ') ic.deleteSurroundingText(0, 1);
+        ic.commitText(text + " ", 1);
+        ic.endBatchEdit();
+    }
+
     @Override
     public void pick(String word) {
         undoTo = null;
@@ -996,6 +1035,14 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
             ClipStore.Item item = clipItem;
             dismissClip();
             pasteItem(item);
+            scheduleRefresh();
+            return;
+        }
+        if (EmojiHint.is(word)) {
+            CharSequence before = ic.getTextBeforeCursor(1, 0);
+            boolean glued = before != null && before.length() > 0 && !Character.isWhitespace(before.charAt(0));
+            commitSpaced(ic, glued ? " " + word : word);
+            lastSpace = 0;
             scheduleRefresh();
             return;
         }
@@ -1013,7 +1060,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         ic.beginBatchEdit();
         int old = tail(ic, c.cur.length());
         if (old > 0) ic.deleteSurroundingText(old, 0);
-        ic.commitText(word + " ", 1);
+        commitSpaced(ic, word);
         ic.endBatchEdit();
         if (prefs.getBoolean("learn", true)) predictor.learn(c.prev, word);
         lastSpace = 0;
@@ -1023,9 +1070,9 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     @Override
     public void tick(int kind) {
         final boolean sound = kind != 4 && prefs.getBoolean("sound", true);
-        final boolean buzz = prefs.getBoolean("vibrate", true) && vibrator != null && vibrator.hasVibrator();
+        final boolean buzz = kind != 5 && prefs.getBoolean("vibrate", true) && vibrator != null && vibrator.hasVibrator();
         if (!sound && !buzz) return;
-        final int click = kind >= 1 && kind <= 3 ? clickIds[kind] : clickIds[0];
+        final int click = kind == 5 ? clickIds[1] : kind >= 1 && kind <= 3 ? clickIds[kind] : clickIds[0];
         final float volume = prefs.getInt("sndvol", 100) / 100f;
         final float rate = new float[]{0.8f, 1f, 1.25f}[Math.max(0, Math.min(2, prefs.getInt("sndtone", 1)))];
         final int set = prefs.getInt("vibms", 14) * 2;
@@ -1053,12 +1100,16 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         parent.getLocationInWindow(at);
         at[0] += root.getLeft();
         at[1] += root.getTop();
-        boolean behind = behindField && prefs.getBoolean("behind", true) && prefs.getInt("bgclear", 40) > 0;
+        boolean behind = behindField && prefs.getBoolean("behind", false) && clear("bgclear", 57) > 0;
         int reserved = behind || floating() ? getWindow().getWindow().getDecorView().getHeight() : at[1];
         if (!behind && !floating() && holdHeight > 0 && frame != null) {
             int[] edge = new int[2];
             frame.getLocationInWindow(edge);
             reserved = edge[1] + frame.getHeight() - holdHeight;
+        }
+        if (!behind && !floating()) {
+            int tall = holdHeight > 0 ? holdHeight : root.getHeight();
+            reserved = Math.max(0, Math.min(reserved, getWindow().getWindow().getDecorView().getHeight() - tall));
         }
         out.contentTopInsets = reserved;
         out.visibleTopInsets = reserved;
@@ -1067,11 +1118,15 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     }
 
     private void applyBlur() {
-        boolean on = prefs.getBoolean("glass", true);
-        glass.see = Math.round(255 * (1f - prefs.getInt("bgclear", 40) / 100f));
-        if (board != null) board.setSolid(1f - prefs.getInt("keyclear", 30) / 100f);
+        boolean flat = skin.black;
+        boolean on = !flat && prefs.getBoolean("glass", true);
+        glass.see = Math.round(255 * (1f - clear("bgclear", 57) / 100f));
+        if (board != null) board.setSolid(1f - clear("keyclear", 56) / 100f);
         glass.setLiquid(on);
-        if (board != null) board.setLiquid(on);
+        if (board != null) {
+            board.setLiquid(on);
+            board.setPopGlass(prefs.getBoolean("glass", true));
+        }
         glass.invalidateSelf();
         if (root != null) root.requestLayout();
         if (android.os.Build.VERSION.SDK_INT < 31) return;
@@ -1080,7 +1135,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
             android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
             shape.setColor(0x01FFFFFF);
             float r = corner();
-            shape.setCornerRadii(new float[]{r, r, r, r, r, r, r, r});
+            shape.setCornerRadius(r);
             w.setBackgroundDrawable(shape);
             blurRadius(!entering && blurAllowed() ? blurSize() : 0);
             if (animRoot != null) animRoot.invalidate();
@@ -1088,8 +1143,12 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         }
     }
 
+    private int clear(String key, int def) {
+        return prefs.getInt(key, skin.black ? 0 : def);
+    }
+
     private int blurSize() {
-        return dp(prefs.getInt("blur", 60) * 0.29f);
+        return dp(clear("blur", 10) * 0.6f);
     }
 
     private boolean blurAllowed() {
@@ -1125,7 +1184,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
     private void suck(View v, float from, float to, int ms, Runnable end) {
         if (board != null) board.settle();
-        if (v instanceof GenieFrame) ((GenieFrame) v).play(from, to, ms, end);
+        if (v instanceof GenieFrame) ((GenieFrame) v).play(from, to, paced(ms), end);
         else end.run();
     }
 
@@ -1156,6 +1215,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     @Override
     public void showWindow(boolean showInput) {
         gone = false;
+        Smooth.force(this);
         if ((leaving || closing || shown && animRoot instanceof GenieFrame && ((GenieFrame) animRoot).progress() > 0f) && animRoot != null) {
             leaving = false;
             leaveTurn++;
@@ -1226,7 +1286,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
             });
             animHandler.postDelayed(() -> {
                 if (blurAllowed() && !spread) blurRadius(blurSize());
-            }, 500);
+            }, paced(500));
         }, entryDelay());
     }
 
@@ -1526,11 +1586,14 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         }
         final String from = prefs.getString("from", "auto"), to = prefs.getString("lang", "en");
         final int current = session;
+        final TranslateBar waiter = bar;
+        waiter.working(true);
         net.execute(() -> {
             try {
                 final String result = Translator.translate(text, from, to);
                 final String found = Translator.detected;
                 handler.post(() -> {
+                    waiter.working(false);
                     InputConnection now = super.getCurrentInputConnection();
                     if (now == null || current != session || bar != translateBar || boxInput == null || !bar.box.getText().toString().equals(text)) return;
                     if (from.equals("auto") && found != null && prefs.getString("from", "auto").equals("auto")) bar.from(Translator.nameOf(found));
@@ -1542,7 +1605,10 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
                     if (commit) finishSentence();
                 });
             } catch (Exception e) {
-                handler.post(() -> board.showStatus("Failed, check your internet", null, null, 2600, false));
+                handler.post(() -> {
+                    waiter.working(false);
+                    board.showStatus(L.t(keyboardservice.this, "Failed, check your internet"), null, null, 2600, false);
+                });
             }
         });
     }
@@ -1636,16 +1702,23 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         list.addView(t, p);
     }
 
+    private void fitHost(View v) {
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) host.getLayoutParams();
+        p.topMargin = v instanceof EmojiPanel ? 0 : board.barPx();
+        p.height = (board.getHeight() > 0 ? board.getHeight() : board.totalPx()) - p.topMargin;
+        host.setLayoutParams(p);
+    }
+
     private void openPanel(View v) {
         endSearch(false);
         if (panel != null) host.removeView(panel);
         panel = v;
+        fitHost(v);
         host.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         board.setPanelMode(true);
         if (prefs.getBoolean("anim", true)) {
             v.setAlpha(0f);
-            v.setTranslationY(-dp(14));
-            v.animate().alpha(1f).translationY(0f).setDuration(160).setInterpolator(new DecelerateInterpolator(2f)).start();
+            v.animate().alpha(1f).setStartDelay(110).setDuration(200).setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator()).start();
         }
     }
 
@@ -1717,7 +1790,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         final View v = panel;
         panel = null;
         if (animate && prefs.getBoolean("anim", true)) {
-            v.animate().alpha(0f).translationY(-dp(10)).setDuration(110).withEndAction(() -> {
+            v.animate().alpha(0f).setStartDelay(0).setDuration(130).withEndAction(() -> {
                 host.removeView(v);
                 if (panel == null) board.setPanelMode(false);
             }).start();
@@ -1731,6 +1804,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     private void swapPanel(View v) {
         if (panel != null) host.removeView(panel);
         panel = v;
+        fitHost(v);
         host.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -1739,6 +1813,16 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     private void applyHand() {
         if (handRow == null) return;
         int mode = prefs.getInt("hand", 0);
+        if (prefs.getBoolean("anim", true)) {
+            Smooth.force(this);
+            android.transition.TransitionSet move = new android.transition.TransitionSet()
+                .addTransition(new android.transition.ChangeBounds())
+                .addTransition(new android.transition.Fade());
+            move.setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER);
+            move.setDuration(380);
+            move.setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f));
+            android.transition.TransitionManager.beginDelayedTransition(handRow, move);
+        }
         if (handSide != null) handRow.removeView(handSide);
         handSide = null;
         if (mode == 0) return;
@@ -1767,12 +1851,23 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     }
 
     private void openEmoji() {
-        openPanel(new EmojiPanel(this, skin, new EmojiPanel.Listener() {
+        EmojiPanel.size = board.sizeScale();
+        openPanel(new EmojiPanel(this, skin, prefs.getBoolean("menubar", true) ? null : () -> closePanel(true), board.barPx(), board.leftPx(), board.rightPx(), new EmojiPanel.Listener() {
             public void emoji(String value) {
+                tick(0);
                 type(value);
             }
 
+            public void preview(View cell, String value) {
+                if (panel != null) board.showBubble(panel, cell, value);
+            }
+
+            public void release() {
+                board.hideBubble();
+            }
+
             public void delete() {
+                if (canDelete()) tick(5);
                 backspace();
             }
         }));
@@ -1798,7 +1893,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
     }
 
     private LookPanel lookPanel() {
-        return new LookPanel(this, skin, prefs.getInt("theme", 0), prefs.getInt("bgclear", 40), prefs.getInt("keyclear", 30), prefs.getInt("blur", 60), blurAllowed(), prefs.getBoolean("snow", false), prefs.getBoolean("glass", true), new LookPanel.Listener() {
+        return new LookPanel(this, skin, prefs.getInt("theme", 0), clear("bgclear", 57), clear("keyclear", 56), clear("blur", 10), blurAllowed(), prefs.getBoolean("snow", false), prefs.getBoolean("glass", true), new LookPanel.Listener() {
             public void liquid(boolean on) {
                 prefs.edit().putBoolean("glass", on).apply();
                 reskin();
@@ -1817,15 +1912,15 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
 
             public void theme(int i, View from) {
                 if (i == prefs.getInt("theme", 0)) return;
-                GenieFrame frame = (GenieFrame) root;
-                Bitmap before = GenieFrame.capture(frame);
-                int[] at = new int[2], origin = new int[2];
-                from.getLocationInWindow(at);
-                frame.getLocationInWindow(origin);
-                float x = at[0] - origin[0] + from.getWidth() / 2f, y = at[1] - origin[1] + from.getHeight() / 2f;
+                GenieFrame screen = prefs.getBoolean("anim", true) && root instanceof GenieFrame ? (GenieFrame) root : null;
+                android.graphics.Bitmap before = screen == null ? null : GenieFrame.capture(screen);
+                int[] spot = new int[2], base = new int[2];
+                from.getLocationInWindow(spot);
+                if (screen != null) screen.getLocationInWindow(base);
+                float x = spot[0] - base[0] + from.getWidth() / 2f, y = spot[1] - base[1] + from.getHeight() / 2f;
                 prefs.edit().putInt("theme", i).apply();
                 reskin();
-                frame.sweep(before, x, y, Theme.wave(prefs.getInt("theme", 0)));
+                if (screen != null && screen == root) screen.sweep(before, x, y, skin.black ? 0xFF8E8E93 : Theme.wave(i));
             }
 
             public void glass(String key, int value) {
@@ -1841,6 +1936,7 @@ public class keyboardservice extends InputMethodService implements boardview.Hos
         skin = makeSkin();
         Bitmap wall = skin.wall ? Theme.wallpaper(this) : null;
         if (skin.wall && wall == null) skin = new Skin(this, prefs.getInt("theme", 0), false);
+        Spin.tint(skin);
         glass.set(skin, wall);
         glass.motion(this, skin.wall ? Walls.motion(this) : null);
         board.setSkin(skin);

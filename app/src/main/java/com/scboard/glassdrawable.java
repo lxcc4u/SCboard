@@ -67,7 +67,7 @@ final class GlassDrawable extends Drawable {
         rr.set(b.left, b.top, b.right, b.bottom);
         clip.addRoundRect(rr, radius, radius, Path.Direction.CW);
         bg = new LinearGradient(0, b.top, 0, b.bottom, skin.p.top, skin.p.bottom, Shader.TileMode.CLAMP);
-        sheen = new LinearGradient(0, b.top, 0, b.top + density * 70f, skin.black ? 0x00FFFFFF : 0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+        sheen = new LinearGradient(0, b.top, 0, b.top + density * 70f, 0x00FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
         boolean white = skin.p.name.equals("Pure White");
         scrimSh = new LinearGradient(0, b.top, 0, b.bottom, white ? 0x66FFFFFF : 0x70000000, white ? 0x99FFFFFF : 0xA0000000, Shader.TileMode.CLAMP);
     }
@@ -90,7 +90,11 @@ final class GlassDrawable extends Drawable {
         c.save();
         c.clipPath(clip);
         boolean waits = spinner && loading();
-        if (wall != null) {
+        if (skin.black) {
+            fill.setShader(null);
+            fill.setColor(tone << 24 | 0x2B2B2B);
+            c.drawRect(b, fill);
+        } else if (wall != null) {
             if (spinner && motion != null) {
                 fill.setColor(tone << 24);
                 fill.setShader(bg);

@@ -36,6 +36,7 @@ final class Ui {
 
     static TextView text(Context c, Skin s, String t, float sp, int color) {
         TextView v = new TextView(c);
+        v.setTypeface(Fonts.get(c));
         v.setText(L.t(c, t));
         v.setTextColor(color);
         v.setTextSize(sp);
@@ -105,6 +106,15 @@ final class Ui {
         g.setColor(GRAY);
         g.setCornerRadius(radius);
         v.setForeground(g);
+    }
+
+    static void highlight(final View v) {
+        v.setOnTouchListener((view, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) shade(view, true);
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) shade(view, false);
+            return false;
+        });
     }
 
     static void press(final View v) {

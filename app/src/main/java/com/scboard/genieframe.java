@@ -17,7 +17,7 @@ final class GenieFrame extends FrameLayout {
     private boolean veiled, stale;
     private long shotAt;
     private java.util.function.Consumer<Boolean> busy;
-    private android.animation.ValueAnimator running;
+    private android.view.Choreographer.FrameCallback running;
 
     GenieFrame(Context c) {
         super(c);
@@ -50,15 +50,15 @@ final class GenieFrame extends FrameLayout {
         while (dt > 0f) {
             float h = Math.min(dt, 1f / 240f);
             dt -= h;
-            float fade = (float) Math.exp(-h * 16f);
+            float fade = (float) Math.exp(-h * 11f);
             pullX *= fade;
             pullY *= fade;
-            headSpeedX += ((pullX - headX) * 230f - headSpeedX * 31f) * h;
-            headSpeedY += ((pullY - headY) * 260f - headSpeedY * 33f) * h;
+            headSpeedX += ((pullX - headX) * 230f - headSpeedX * 23f) * h;
+            headSpeedY += ((pullY - headY) * 260f - headSpeedY * 25f) * h;
             headX += headSpeedX * h;
             headY += headSpeedY * h;
-            midSpeedX += ((headX - midX) * 420f - midSpeedX * 42f) * h;
-            midSpeedY += ((headY - midY) * 460f - midSpeedY * 44f) * h;
+            midSpeedX += ((headX - midX) * 420f - midSpeedX * 29f) * h;
+            midSpeedY += ((headY - midY) * 460f - midSpeedY * 31f) * h;
             midX += midSpeedX * h;
             midY += midSpeedY * h;
         }
@@ -112,15 +112,15 @@ final class GenieFrame extends FrameLayout {
 
     private void drawJelly(Canvas c) {
         float w = shot.getWidth(), h = shot.getHeight();
-        float stretch = Math.max(-0.09f, Math.min(0.09f, -headY / h));
+        float stretch = Math.max(-0.12f, Math.min(0.12f, -headY / h));
         int i = 0;
         for (int row = 0; row <= ROWS; row++) {
             float v = row / (float) ROWS;
             float up = 1f - v;
             float tip = up * up;
             float belly = 4f * v * up;
-            float shiftX = headX * tip + midX * belly * 0.55f;
-            float shiftY = headY * tip + midY * belly * 0.4f;
+            float shiftX = headX * tip + midX * belly * 0.75f;
+            float shiftY = headY * tip + midY * belly * 0.55f;
             float width = w * (1f - stretch * (float) Math.sin(Math.PI * (0.15f + 0.7f * v)) * 0.7f);
             for (int col = 0; col <= COLS; col++) {
                 float u = col / (float) COLS;
@@ -188,6 +188,7 @@ final class GenieFrame extends FrameLayout {
         if (getWidth() <= 0 || getHeight() <= 0) return false;
         long now = android.os.SystemClock.uptimeMillis();
         boolean resized = shot == null || shot.getWidth() != getWidth() || shot.getHeight() != getHeight();
+        if (!resized && t > 0f) return true;
         if (resized || stale && now - shotAt >= 30) {
             Bitmap next = capture(this);
             if (next == null) return shot != null;
@@ -256,27 +257,34 @@ final class GenieFrame extends FrameLayout {
         invalidate();
     }
 
-    private void run(float from, float to, long ms, java.util.function.Consumer<Float> step, final Runnable end) {
-        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(from, to);
-        a.setDuration(ms);
-        a.setInterpolator(new android.view.animation.LinearInterpolator());
-        a.addUpdateListener(x -> step.accept((float) x.getAnimatedValue()));
-        a.addListener(new android.animation.AnimatorListenerAdapter() {
+    private void run(final float from, final float to, final long ms, final java.util.function.Consumer<Float> step, final Runnable end) {
+        running = new android.view.Choreographer.FrameCallback() {
+            private long last;
+            private float done;
+
             @Override
-            public void onAnimationEnd(android.animation.Animator animation) {
-                if (running != animation) return;
+            public void doFrame(long now) {
+                if (running != this) return;
+                if (last != 0L) done += Math.min(now - last, 32000000L) / 1000000f / Math.max(1L, ms);
+                last = now;
+                float part = Math.min(1f, done);
+                step.accept(from + (to - from) * part);
+                if (running != this) return;
+                if (part < 1f) {
+                    android.view.Choreographer.getInstance().postFrameCallback(this);
+                    return;
+                }
                 running = null;
                 end.run();
             }
-        });
-        running = a;
-        a.start();
+        };
+        android.view.Choreographer.getInstance().postFrameCallback(running);
     }
 
     void stop() {
-        android.animation.ValueAnimator a = running;
+        android.view.Choreographer.FrameCallback a = running;
         running = null;
-        if (a != null) a.cancel();
+        if (a != null) android.view.Choreographer.getInstance().removeFrameCallback(a);
     }
 
     void release() {

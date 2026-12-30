@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application android:enableOnBackInvokedCallback="true" android:label="SCboard" android:icon="@mipmap/appicon" android:roundIcon="@mipmap/appiconround" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity android:name="com.scboard.settingsactivity" android:exported="true">
+        <activity android:name="com.scboard.settingsactivity" android:exported="true" android:theme="@style/Launch">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

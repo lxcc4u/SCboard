@@ -11,4 +11,7 @@
     <item name="android:windowBackground">@color/surface_background</item>
     <item name="android:textColorPrimary">@color/on_surface</item>
   </style>
+  <style name="ImeQuiet" parent="@android:style/Theme.DeviceDefault.InputMethod">
+    <item name="android:windowAnimationStyle">@null</item>
+  </style>
 </resources>

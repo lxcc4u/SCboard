@@ -36,6 +36,10 @@ final class EmojiPanel extends LinearLayout {
     interface Listener {
         void emoji(String value);
 
+        void preview(View cell, String value);
+
+        void release();
+
         void delete();
     }
 
@@ -59,7 +63,13 @@ final class EmojiPanel extends LinearLayout {
     private int current;
     private boolean held;
 
-    EmojiPanel(Context c, Skin skin, Listener l) {
+    static float size = 1f;
+
+    private static float bar() {
+        return Math.max(1f, Math.min(1.2f, size));
+    }
+
+    EmojiPanel(Context c, Skin skin, Runnable back, int bar, int left, int right, Listener l) {
         super(c);
         ctx = c;
         s = skin;
@@ -75,43 +85,54 @@ final class EmojiPanel extends LinearLayout {
             final int index = i;
             TabIcon tab = new TabIcon(c, index, skin);
             tab.setContentDescription(L.t(c, NAMES[i]));
-            Ui.press(tab);
+            Ui.highlight(tab);
             tab.setOnClickListener(v -> go(index));
             tabs.add(tab);
-            row.addView(tab, new LayoutParams(0, Ui.dp(c, 30), 1f));
+            row.addView(tab, new LayoutParams(0, Ui.dp(c, 30 * bar()), 1f));
         }
         LinearLayout top = new LinearLayout(c);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        if (back != null) {
+            Ui.IconButton close = new Ui.IconButton(c, skin, Icons.CHEVRON_L, Math.round(36 * bar()));
+            close.style(skin.cardTop, skin.text, true);
+            close.setContentDescription(L.t(c, "Back"));
+            close.setOnClickListener(v -> back.run());
+            LayoutParams at = new LayoutParams(Ui.dp(c, 36 * bar()), Ui.dp(c, 36 * bar()));
+            at.rightMargin = Ui.dp(c, 6);
+            top.addView(close, at);
+        }
         top.addView(row, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        if (back != null) setPadding(Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 4));
         View delete = new DeleteIcon(c, skin);
         delete.setContentDescription("⌫");
         delete.setBackground(Ui.card(c, skin, 18));
-        final int[] reps = {0};
         final Runnable repeat = new Runnable() {
             public void run() {
                 listener.delete();
-                ui.postDelayed(this, Math.max(55, 95 - ++reps[0] * 4));
+                ui.postDelayed(this, 100);
             }
         };
         delete.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
                 Ui.shade(v, true);
-                v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(140).start();
-                reps[0] = 0;
                 listener.delete();
-                ui.postDelayed(repeat, 320);
+                ui.postDelayed(repeat, 380);
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 Ui.shade(v, false);
-                v.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
                 ui.removeCallbacks(repeat);
             }
             return true;
         });
-        LayoutParams dp = new LayoutParams(Ui.dp(c, 46), Ui.dp(c, 36));
+        LayoutParams dp = new LayoutParams(Ui.dp(c, 46 * bar()), Ui.dp(c, 36 * bar()));
         dp.leftMargin = Ui.dp(c, 6);
         top.addView(delete, dp);
-        addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        if (back == null && bar > 0) {
+            top.setPadding(Math.max(0, left - Ui.dp(c, 6)), 0, Math.max(0, right - Ui.dp(c, 6)), 0);
+            addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, bar));
+        } else {
+            addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        }
 
         title = Ui.text(c, s, NAMES[0], 12f, s.sub);
         title.setGravity(Gravity.CENTER_VERTICAL);
@@ -125,7 +146,11 @@ final class EmojiPanel extends LinearLayout {
         shade.setVisibility(GONE);
         shade.setOnClickListener(v -> hideTones());
         tones = new LinearLayout(c);
-        tones.setBackground(Ui.solid(c, s.black ? 0xFF000000 : Skin.mix(s.bubble, s.accent, 0.08f), 25));
+        android.graphics.drawable.GradientDrawable glassy = new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            s.dark ? new int[]{0xFF6A6D76, 0xFF3A3C43, 0xFF55575F} : new int[]{0xFFFFFFFF, 0xFFE9EBF0, 0xFFFFFFFF});
+        glassy.setCornerRadius(Ui.dp(c, 25));
+        glassy.setStroke(Ui.dp(c, 1), s.dark ? 0x90FFFFFF : 0x30162030);
+        tones.setBackground(glassy);
         tones.setElevation(Ui.dp(c, 8));
         tones.setPadding(Ui.dp(c, 10), 0, Ui.dp(c, 10), 0);
         shade.addView(tones, new FrameLayout.LayoutParams(Ui.dp(c, 260), Ui.dp(c, 50)));
@@ -140,6 +165,7 @@ final class EmojiPanel extends LinearLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        listener.release();
         ui.removeCallbacksAndMessages(null);
         super.onDetachedFromWindow();
     }
@@ -171,6 +197,7 @@ final class EmojiPanel extends LinearLayout {
         tones.removeAllViews();
         for (final String v : all) {
             TextView t = new TextView(ctx);
+            t.setTypeface(android.graphics.Typeface.DEFAULT);
             t.setText(v);
             t.setTextSize(26f);
             t.setGravity(Gravity.CENTER);
@@ -301,11 +328,12 @@ final class EmojiPanel extends LinearLayout {
                 TextView t = (TextView) old;
                 if (t == null) {
                     t = new TextView(ctx);
-                    t.setTextSize(26f);
+                    t.setTypeface(android.graphics.Typeface.DEFAULT);
+                    t.setTextSize(26f * size);
                     t.setGravity(Gravity.CENTER);
                     t.setIncludeFontPadding(false);
                     t.setTextColor(s.text);
-                    t.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 44)));
+                    t.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 44 * size)));
                 }
                 t.setText(items.get(position));
                 return t;
@@ -315,7 +343,25 @@ final class EmojiPanel extends LinearLayout {
             hideTones();
             pick(items.get(position));
         });
-        grid.setOnItemLongClickListener((parent, view, position, id) -> showTones(view, items.get(position)));
+        grid.setOnItemLongClickListener((parent, view, position, id) -> {
+            listener.release();
+            return showTones(view, items.get(position));
+        });
+        final float[] start = new float[2];
+        grid.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                start[0] = event.getX();
+                start[1] = event.getY();
+                int position = grid.pointToPosition((int) event.getX(), (int) event.getY());
+                View cell = position < 0 ? null : grid.getChildAt(position - grid.getFirstVisiblePosition());
+                if (cell != null) listener.preview(cell, items.get(position));
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_MOVE && Math.hypot(event.getX() - start[0], event.getY() - start[1]) > ViewConfiguration.get(ctx).getScaledTouchSlop()) {
+                listener.release();
+            }
+            return false;
+        });
         page.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         if (items.isEmpty()) {
             TextView empty = Ui.text(ctx, s, "Emoji you use show up here", 14f, s.sub);
@@ -518,7 +564,7 @@ final class EmojiPanel extends LinearLayout {
 
         @Override
         protected void onDraw(Canvas c) {
-            float u = getResources().getDisplayMetrics().density;
+            float u = getResources().getDisplayMetrics().density * bar();
             float x = getWidth() / 2f, y = getHeight() / 2f;
             paint.setColor(skin.text);
             paint.setStyle(Paint.Style.STROKE);
@@ -553,7 +599,7 @@ final class EmojiPanel extends LinearLayout {
 
         @Override
         protected void onDraw(Canvas c) {
-            float u = getResources().getDisplayMetrics().density;
+            float u = getResources().getDisplayMetrics().density * bar();
             c.translate(getWidth() / 2f - 10f * u, getHeight() / 2f - 10f * u);
             c.scale(u * 0.83f, u * 0.83f);
             paint.setColor(isSelected() ? skin.onAccent : skin.text);

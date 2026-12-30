@@ -22,7 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class WallThumb extends View {
-    static boolean hold;
+    static boolean hold, live;
     private static final int STEPS = 10, STEP_MS = 100, WIDE = 256, HIGH = 160;
     private static final ConcurrentHashMap<String, Bitmap[]> CACHE = new ConcurrentHashMap<>();
     private static final ExecutorService WORK = Executors.newFixedThreadPool(3);
@@ -32,6 +32,9 @@ final class WallThumb extends View {
     private final Skin skin;
     private final boolean selected;
     private final long born;
+    private final Context app;
+    private final String file;
+    private final File entry;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path clip = new Path();
     private final Rect from = new Rect();
@@ -47,6 +50,7 @@ final class WallThumb extends View {
 
     private WallThumb(Context c, Skin skin, String file, File entry, boolean selected, boolean fresh) {
         super(c);
+        paint.setTypeface(Fonts.get(c));
         this.skin = skin;
         this.selected = selected;
         born = fresh ? SystemClock.uptimeMillis() : 0L;
@@ -63,8 +67,14 @@ final class WallThumb extends View {
         setSelected(selected);
         setClickable(true);
         Ui.press(this);
-        final Context app = c.getApplicationContext();
-        if (!CACHE.containsKey(key) && PENDING.add(key)) WORK.execute(() -> {
+        app = c.getApplicationContext();
+        this.file = file;
+        this.entry = entry;
+    }
+
+    private void load() {
+        if (!live || CACHE.containsKey(key) || !PENDING.add(key)) return;
+        WORK.execute(() -> {
             Bitmap[] frames = file == null ? own(entry) : bundled(app, file, key);
             CACHE.put(key, frames != null ? frames : new Bitmap[0]);
             PENDING.remove(key);
@@ -163,6 +173,7 @@ final class WallThumb extends View {
         c.drawColor(skin.text & 0x00FFFFFF | 0x0F000000);
         Bitmap[] frames = CACHE.get(key);
         if (frames == null) {
+            load();
             Spin.draw(c, w / 2f, (top + h) / 2f, d);
             postInvalidateDelayed(16);
         } else if (frames.length > 0) {

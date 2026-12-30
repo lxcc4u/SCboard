@@ -195,9 +195,12 @@ final class ClipPanel extends LinearLayout {
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             iv.setAlpha(0f);
             f.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+            final Spin wheel = new Spin(ctx, s);
+            f.addView(wheel, new FrameLayout.LayoutParams(-1, -1));
             WORKER.execute(() -> {
                 final Bitmap b = store.thumb(item);
                 ui.post(() -> {
+                    wheel.setVisibility(View.GONE);
                     if (b == null) return;
                     iv.setImageBitmap(b);
                     iv.animate().alpha(1f).setDuration(220).start();

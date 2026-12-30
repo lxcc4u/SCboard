@@ -1,6 +1,7 @@
 package com.scboard;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -32,7 +33,7 @@ public class boardview extends View {
 
         void backspace();
 
-        void backspaceWord();
+        boolean canDelete();
 
         void enter();
 
@@ -216,6 +217,7 @@ public class boardview extends View {
     private String[] altChars = new String[0];
     private int altSel;
     private final RectF altR = new RectF();
+    private final Path altPath = new Path();
     private float altCw;
 
     public boardview(Context c, Host host) {
@@ -250,12 +252,14 @@ public class boardview extends View {
         skin = s;
         specSh = new RadialGradient(0f, 0f, 1f, 0x00FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
         for (Paint p : new Paint[]{keyP, fnP, hintP, sugP, toolP, popP, numP}) {
-            p.setTypeface(android.graphics.Typeface.DEFAULT);
+            p.setTypeface(Fonts.get(getContext()));
+            p.setFakeBoldText(p != hintP);
             p.setTextAlign(Paint.Align.CENTER);
         }
         hintP.setTextAlign(Paint.Align.RIGHT);
         if (rows.isEmpty()) rebuild();
         layoutKeys();
+        setSnow(snow);
         invalidate();
     }
 
@@ -294,65 +298,36 @@ public class boardview extends View {
         if (!on) enterP = 1f;
     }
 
-    private boolean snow, liquid = true, snowHeld;
-    private static double snowClock = -1;
-    private long snowLast;
+    private boolean liquid = true, popGlass = true;
+    private SnowLayer snowLayer;
+    private boolean snow;
+
+    void setSnowLayer(SnowLayer layer) {
+        snowLayer = layer;
+        layer.remember();
+    }
 
     void holdSnow(boolean on) {
-        snowHeld = on;
-        snowLast = 0;
-        invalidate();
+        if (snowLayer != null) snowLayer.hold(on);
     }
 
     private android.content.SharedPreferences snowStore() {
         return getContext().getSharedPreferences("l", Context.MODE_PRIVATE);
     }
-    private final Runnable snowTick = new Runnable() {
-        public void run() {
-            if (!snow || !isShown()) return;
-            invalidate();
-            postOnAnimation(this);
-        }
-    };
 
     void setSnow(boolean on) {
         snow = on;
-        if (snowClock < 0) snowClock = snowStore().getFloat("snowClock", 0f);
-        restartSnow();
+        if (snowLayer != null) snowLayer.set(on, skin == null || skin.dark);
+    }
+
+    void setPopGlass(boolean on) {
+        popGlass = on;
         invalidate();
-    }
-
-    private void restartSnow() {
-        removeCallbacks(snowTick);
-        if (snow) postOnAnimation(snowTick);
-    }
-
-    @Override
-    public void onVisibilityAggregated(boolean visible) {
-        super.onVisibilityAggregated(visible);
-        snowLast = 0;
-        if (visible) {
-            restartSnow();
-        } else {
-            removeCallbacks(snowTick);
-            if (snowClock >= 0) snowStore().edit().putFloat("snowClock", (float) snowClock).apply();
-        }
     }
 
     void setLiquid(boolean on) {
         liquid = on;
         invalidate();
-    }
-
-    private final Paint flake = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-    private void drawSnow(Canvas c) {
-        long now = SystemClock.uptimeMillis();
-        if (!snowHeld) {
-            if (snowLast != 0) snowClock += Math.min(now - snowLast, 50L) / 1000.0;
-            snowLast = now;
-        }
-        SnowLayer.paint(c, flake, getWidth(), getHeight(), d, Math.max(0, snowClock), skin.dark);
     }
 
     void setPreview(boolean on) {
@@ -462,8 +437,12 @@ public class boardview extends View {
     private String kb = "en";
     private String[] kbs = {"en", "id", "fr", "es", "ja", "ru", "zh", "ar"};
 
+    private boolean menuBar = true, closeArrow = true;
+
     void loadPrefs() {
         android.content.SharedPreferences p = getContext().getSharedPreferences("l", Context.MODE_PRIVATE);
+        menuBar = p.getBoolean("menubar", true);
+        closeArrow = p.getBoolean("closearrow", true);
         sugN = p.getInt("sugn", 4);
         hold = p.getInt("hold", 360);
         sugScale = p.getInt("sugsize", 115) / 100f;
@@ -652,7 +631,6 @@ public class boardview extends View {
         keysAT = on ? 0f : 1f;
         if (on) {
             releaseAll();
-            keysA = 0f;
             for (Pop q : pops) {
                 q.live = false;
                 q.pos = 0f;
@@ -686,8 +664,32 @@ public class boardview extends View {
         wake();
     }
 
+    int leftPx() {
+        return (int) leftW;
+    }
+
+    int rightPx() {
+        return (int) rightW;
+    }
+
     int barPx() {
-        return (int) (d * 52f);
+        return menuBar ? (int) (d * 52f) : 0;
+    }
+
+    float sizeScale() {
+        return Math.max(0.85f, Math.min(1.4f, rowPx() * scale() / (d * 58f)));
+    }
+
+    private float topGap() {
+        return d * (menuBar ? 7f : 12f);
+    }
+
+    private float bottomGap() {
+        return d * (menuBar ? 14f : 2f);
+    }
+
+    private float footH() {
+        return menuBar ? 0f : d * 48f * Math.max(1f, Math.min(1.25f, sizeScale()));
     }
 
     private int baseRows() {
@@ -695,11 +697,15 @@ public class boardview extends View {
     }
 
     int totalPx() {
-        return (int) (d * 52f + d * 7f + baseRows() * rowPx() * scale() + d * 14f);
+        return (int) (barPx() + topGap() + baseRows() * rowPx() * scale() + bottomGap() + footH());
+    }
+
+    private static float tall(int v) {
+        return v <= 50 ? 0.75f + v / 200f : 1f + (v - 50) / 62.5f;
     }
 
     private float rowPx() {
-        float base = d * new float[]{48f, 55f, 61f}[heightPref];
+        float base = d * 55f * tall(snowStore().getInt("hscale", new int[]{25, 54, 57}[heightPref]));
         int sh = getResources().getDisplayMetrics().heightPixels;
         float max = (sh * 0.56f - d * 73f) / baseRows();
         return Math.max(d * 30f, Math.min(base, max));
@@ -883,15 +889,15 @@ public class boardview extends View {
     private void layoutKeys() {
         int w = getWidth();
         if (w <= 0 || skin == null || rows.isEmpty()) return;
-        barH = d * 52f;
+        barH = menuBar ? d * 52f : 0f;
         leftW = d * 46f;
-        rightW = d * 46f;
-        padTop = d * 7f;
-        padBot = d * 14f;
+        rightW = d * (closeArrow ? 46f : 6f);
+        padTop = topGap();
+        padBot = bottomGap();
         rowH = baseRows() * rowPx() * scale() / rows.size();
         gx = d * 1.5f;
         gy = d * 3.5f;
-        rad = Math.min(d * 7f, rowH * 0.2f);
+        rad = skin.black ? Math.min(d * 6f, rowH * 0.13f) : Math.min(d * 9f, rowH * 0.19f);
         float side = d * 1.5f;
         keyP.setTextScaleX(1.12f);
         float y = barH + padTop;
@@ -917,8 +923,8 @@ public class boardview extends View {
             keySh[r] = new LinearGradient(0, t, 0, b, skin.keyTop, skin.keyBot, Shader.TileMode.CLAMP);
             fnSh[r] = new LinearGradient(0, t, 0, b, skin.fnTop, skin.fnBot, Shader.TileMode.CLAMP);
             accSh[r] = new LinearGradient(0, t, 0, b, Skin.mix(skin.accent, 0xFFFFFFFF, 0.18f), skin.accent, Shader.TileMode.CLAMP);
-            glossSh[r] = new LinearGradient(0, t, 0, t + (b - t) * 0.55f, skin.dark ? 0x30FFFFFF : 0x70FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
-            rimSh[r] = new LinearGradient(side, t, side + unit * 0.7f, b, new int[]{0xFFFFFFFF, 0x30FFFFFF, 0x20FFFFFF, 0x70FFFFFF}, new float[]{0f, 0.35f, 0.65f, 1f}, Shader.TileMode.MIRROR);
+            glossSh[r] = new LinearGradient(0, t, 0, t + (b - t) * 0.55f, 0x00FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+            rimSh[r] = new LinearGradient(0, t, 0, b, new int[]{0x8CFFFFFF, 0x24FFFFFF, 0x10FFFFFF, 0x28FFFFFF, 0x96FFFFFF}, new float[]{0f, 0.14f, 0.5f, 0.86f, 1f}, Shader.TileMode.CLAMP);
             y += rowH;
         }
         float capT = d * 5f, capB = barH - d * 5f;
@@ -981,7 +987,7 @@ public class boardview extends View {
 
     private int barHit(float x) {
         float w = getWidth();
-        if (x > w - rightW) return 21;
+        if (closeArrow && x > w - rightW) return 21;
         if (statusA > 0.5f && statusAct != null && x > leftW) return 20;
         if (x < leftW) return 0;
         float capR = w - rightW;
@@ -1056,9 +1062,14 @@ public class boardview extends View {
         p.sy = y;
         p.curX = x;
         p.barIdx = -1;
-        if (y < barH) {
+        boolean foot = !menuBar && y > getHeight() - footH();
+        if (foot && x > d * 72f) {
+            p.down = false;
+            return;
+        }
+        if (foot || y < barH) {
             p.mode = 3;
-            int idx = barHit(x);
+            int idx = foot ? 0 : barHit(x);
             p.barIdx = idx;
             barPressT[idx] = 1f;
             toolStartX = x;
@@ -1084,16 +1095,16 @@ public class boardview extends View {
         k.pressT = 1f;
         k.tx = x;
         k.ty = y;
-        if (k.kind != K_SPACE) p.pop = showPop(k);
+        if (k.kind == K_CHAR) p.pop = showPop(k);
         switch (k.kind) {
             case K_SHIFT:
                 tapShift();
                 host.tick(0);
                 break;
             case K_DEL:
-                host.tick(1);
+                if (host.canDelete()) host.tick(1);
                 host.backspace();
-                handler.postDelayed(p.repeat, 320);
+                handler.postDelayed(p.repeat, 380);
                 break;
             case K_SPACE:
                 host.tick(2);
@@ -1134,7 +1145,8 @@ public class boardview extends View {
             return;
         }
         if (p.mode == 3) {
-            if (p.barIdx >= 0 && barHit(x) != p.barIdx || y > barH + d * 24f) {
+            boolean away = menuBar ? barHit(x) != p.barIdx || y > barH + d * 24f : x > d * 72f || y < getHeight() - footH() - d * 24f;
+            if (p.barIdx >= 0 && away) {
                 if (p.barIdx >= 0) barPressT[p.barIdx] = 0f;
                 p.barIdx = -1;
             }
@@ -1256,17 +1268,22 @@ public class boardview extends View {
         if (!p.down || p.mode != 0 || p.key == null || p.key.alts == null) return;
         p.mode = 2;
         showAlt(p.key);
-        if (p.pop != null) p.pop.tgt = 0f;
+        if (p.pop != null) {
+            p.pop.live = false;
+            p.pop = null;
+            altA = 1f;
+        }
         host.tick(4);
         wake();
     }
 
     private void onRepeat(Ptr p) {
         if (!p.down || p.key == null || p.key.kind != K_DEL) return;
-        p.reps++;
-        if (p.reps > 30) host.backspaceWord();
-        else host.backspace();
-        handler.postDelayed(p.repeat, p.reps > 30 ? 180 : Math.max(50, 88 - p.reps * 3));
+        if (host.canDelete()) {
+            host.tick(5);
+            host.backspace();
+        }
+        handler.postDelayed(p.repeat, 100);
     }
 
     private void tapShift() {
@@ -1293,11 +1310,12 @@ public class boardview extends View {
         p.key = k;
         p.tgt = 1f;
         p.pos = !animOn || k.kind != K_CHAR ? 1f : 0.7f;
+        openOver();
         p.vel = 0f;
         p.text = k.kind == K_DEL ? "⌫" : k.kind == K_SHIFT ? "⇧" : k.kind == K_ENTER ? "↵" : k.num || page != 0 ? k.low : (shift > 0 ? k.up : k.low);
         RectF kr = k.r;
         float bw = Math.min(d * 52f, Math.max(kr.width() * 1.12f, d * 38f));
-        float bh = Math.min(rowH * 0.85f, kr.top - d * 5f);
+        float bh = menuBar ? Math.min(rowH * 0.85f, kr.top - d * 5f) : rowH * 0.85f;
         if (bh < d * 34f) bh = d * 34f;
         float cx = kr.centerX();
         float left = Math.max(d * 3f, Math.min(cx - bw / 2f, getWidth() - bw - d * 3f));
@@ -1336,15 +1354,42 @@ public class boardview extends View {
         altSel = 0;
         int n = altChars.length;
         altCw = Math.min(d * 40f, (getWidth() - d * 16f) / n);
-        float w = altCw * n + d * 12f;
-        float h = rowH * 0.95f;
-        float cx = k.r.centerX();
-        float left = Math.max(d * 4f, Math.min(cx - w / 2f, getWidth() - w - d * 4f));
-        float bottom = k.r.top - d * 4f;
-        float top = Math.max(d * 2f, bottom - h);
-        altR.set(left, top, left + w, top + h);
+        RectF kr = k.r;
+        float bw = Math.min(d * 52f, Math.max(kr.width() * 1.12f, d * 38f));
+        float bh = menuBar ? Math.min(rowH * 0.85f, kr.top - d * 5f) : rowH * 0.85f;
+        if (bh < d * 34f) bh = d * 34f;
+        float w = n == 1 ? bw : Math.max(bw, altCw * n + d * 12f);
+        float left = Math.max(d * 3f, Math.min(kr.centerX() - w / 2f, getWidth() - w - d * 3f));
+        float bottom = kr.top - d * 3f;
+        altR.set(left, bottom - bh, left + w, bottom);
+        float R = d * 14f;
+        float yb = bottom - R, yk = kr.top + d * 9f, ym = (yb + yk) / 2f;
+        altPath.reset();
+        altPath.addRoundRect(altR, R, R, Path.Direction.CW);
+        neck.reset();
+        neck.moveTo(altR.left, yb);
+        neck.lineTo(altR.right, yb);
+        neck.cubicTo(altR.right, ym, kr.right, ym, kr.right, yk);
+        neck.lineTo(kr.left, yk);
+        neck.cubicTo(kr.left, ym, altR.left, ym, altR.left, yb);
+        neck.close();
+        tmpPath.reset();
+        tmpPath.addRoundRect(kr, rad, rad, Path.Direction.CW);
+        altPath.op(neck, Path.Op.UNION);
+        altPath.op(tmpPath, Path.Op.UNION);
+        if (n > 1) {
+            float high = Math.min(d * 60f, rowH * 0.95f);
+            float low = kr.top - d * 4f;
+            float over = menuBar ? Math.max(d * 2f, low - high) : low - high;
+            w = altCw * n + d * 12f;
+            left = Math.max(d * 4f, Math.min(kr.centerX() - w / 2f, getWidth() - w - d * 4f));
+            altR.set(left, over, left + w, over + high);
+            altPath.reset();
+            altPath.addRoundRect(altR, high / 2f, high / 2f, Path.Direction.CW);
+        }
         altLive = true;
         altT = 1f;
+        openOver();
         selectAlt(k.r.centerX());
     }
 
@@ -1361,6 +1406,8 @@ public class boardview extends View {
     private void performBar(int idx) {
         if (idx == 0 && (panelMode || sticky)) {
             host.closeMenu();
+        } else if (idx == 0 && !menuBar) {
+            host.tool(T_EMOJI);
         } else if (idx == 0) {
             toolOpen = !toolOpen;
             toolTT = toolOpen ? 1f : 0f;
@@ -1368,7 +1415,7 @@ public class boardview extends View {
         } else if (idx >= 1 && idx <= 5 && !panelMode) {
             String s = clip != null ? clip : sug[idx - 1];
             if (s != null && !s.isEmpty()) host.pick(s);
-        } else if (idx >= 10 && idx < 10 + TOOLS.length) {
+        } else if (idx >= 10 && idx < 10 + TOOLS.length && !panelMode) {
             host.tool(TOOLS[idx - 10]);
         } else if (idx == 21) {
             host.hide();
@@ -1410,11 +1457,10 @@ public class boardview extends View {
             toolT += dd * mid;
             more = true;
         } else toolT = toolTT;
-        dd = keysAT - keysA;
-        if (Math.abs(dd) > 0.004f) {
-            keysA += dd * mid;
+        if (keysA != keysAT) {
+            keysA = keysAT > keysA ? Math.min(keysAT, keysA + dt / 0.2f) : Math.max(keysAT, keysA - dt / 0.11f);
             more = true;
-        } else keysA = keysAT;
+        }
         dd = cursorT - cursorFade;
         if (Math.abs(dd) > 0.004f) {
             cursorFade += dd * mid;
@@ -1473,11 +1519,22 @@ public class boardview extends View {
         float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1e9f);
         lastFrame = now;
         boolean more = step(dt);
-        if (snow) drawSnow(c);
-        drawBar(c);
+        boolean lensing = popGlass && popping() && c.isHardwareAccelerated() && android.os.Build.VERSION.SDK_INT >= 33;
+        if (lensing) {
+            record();
+            more = true;
+        }
+        boolean cut = lensing && menuBar;
+        if (cut) {
+            c.save();
+            for (Pop p : pops) if (p.live && p.pos * 1.6f >= 1f) c.clipOutPath(p.path);
+            if (altLive && altA >= 1f) c.clipOutPath(altPath);
+        }
+        if (menuBar) drawBar(c);
+        else drawFoot(c);
         float t = slideDir == 0 ? 1f : Math.min(1f, (SystemClock.uptimeMillis() - slideAt) / 240f);
         if (t >= 1f) slideDir = 0;
-        if (!panelMode && keysA > 0.01f) {
+        if (keysA > 0.01f) {
             if (slideDir != 0) {
                 drawSwap(c, t);
                 more = true;
@@ -1485,10 +1542,75 @@ public class boardview extends View {
                 drawKeys(c);
             }
         }
-        drawPops(c);
-        drawAlt(c);
+        if (cut) c.restore();
+        if (menuBar) {
+            drawPops(c);
+            drawAlt(c);
+        } else if (over != null) over.getContentView().invalidate();
         if (more) postInvalidateOnAnimation();
         else lastFrame = 0;
+    }
+
+    private android.widget.PopupWindow over;
+    private final int[] spot = new int[2];
+
+    private int lift() {
+        return (int) (d * 130f);
+    }
+
+    private void openOver() {
+        if (menuBar || getWindowToken() == null || getWidth() <= 0) return;
+        getLocationInWindow(spot);
+        int x = spot[0], y = spot[1] - lift(), w = getWidth(), h = getHeight() + lift();
+        if (over == null) {
+            View sheet = new View(getContext()) {
+                @Override
+                protected void onDraw(Canvas c) {
+                    if (skin == null || rows.isEmpty() || rowH <= 0f) return;
+                    c.translate(0f, lift());
+                    drawPops(c);
+                    drawAlt(c);
+                }
+            };
+            over = new android.widget.PopupWindow(sheet, w, h);
+            over.setTouchable(false);
+            over.setClippingEnabled(false);
+            over.setAnimationStyle(0);
+        }
+        if (over.isShowing()) over.update(x, y, w, h);
+        else {
+            over.setWidth(w);
+            over.setHeight(h);
+            over.showAtLocation(this, android.view.Gravity.NO_GRAVITY, x, y);
+        }
+    }
+
+    private void closeOver() {
+        if (over != null) over.dismiss();
+        over = null;
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE) {
+            closeOver();
+            dropBubble();
+        }
+    }
+
+    private void drawFoot(Canvas c) {
+        float cx = d * 34f, cy = getHeight() - footH() / 2f;
+        float pr = barPress[0];
+        if (pr > 0.01f) {
+            flat.setColor(skin.dark ? 0xFFFFFFFF : skin.text);
+            flat.setAlpha((int) (46 * pr));
+            c.drawCircle(cx, cy, d * 20f * sizeScale(), flat);
+        }
+        iconP.setColor(skin.text);
+        iconP.setAlpha((int) (255 * clamp(keysA)));
+        Icons.draw(c, Icons.SMILE, cx, cy, d * 11f * sizeScale() * (1f - 0.06f * pr), iconP, false);
+        iconP.setAlpha(255);
     }
 
     private void drawBar(Canvas c) {
@@ -1510,12 +1632,14 @@ public class boardview extends View {
         if (toolT > 0.5f) Icons.draw(c, Icons.CHEVRON_L, bx, cy, d * 7.4f, iconP, false);
         iconP.setAlpha(255);
 
-        float hx = w - rightW / 2f - d * 1f;
-        flat.setColor(skin.dark ? 0xFFFFFFFF : skin.text);
-        flat.setAlpha(skin.black ? 0 : (int) (28 + 50 * barPress[21]));
-        c.drawCircle(hx, cy, d * 17f * (1f - 0.06f * barPress[21]), flat);
-        iconP.setColor(skin.text);
-        Icons.draw(c, Icons.DOWN, hx, cy, d * 7.2f, iconP, false);
+        if (closeArrow) {
+            float hx = w - rightW / 2f - d * 1f;
+            flat.setColor(skin.dark ? 0xFFFFFFFF : skin.text);
+            flat.setAlpha(skin.black ? 0 : (int) (28 + 50 * barPress[21]));
+            c.drawCircle(hx, cy, d * 17f * (1f - 0.06f * barPress[21]), flat);
+            iconP.setColor(skin.text);
+            Icons.draw(c, Icons.DOWN, hx, cy, d * 7.2f, iconP, false);
+        }
 
         float cw = (capR - capL) / sugN;
         if (showCap && toolT < 0.5f) {
@@ -1535,7 +1659,7 @@ public class boardview extends View {
                 if (s != null && !s.isEmpty()) {
                     sugP.setTextSize(sugSize * (sugN > 3 ? 0.84f : 0.94f));
                     sugP.setColor(skin.text);
-                    sugP.setAlpha((int) (255 * a * sugFade * (i == 1 ? 1f : 0.82f)));
+                    sugP.setAlpha((int) (255 * a * sugFade * (i == (sugN == 5 ? 2 : 1) ? 1f : 0.55f)));
                     c.drawText(s, x0 + cw / 2f, cy + offSug, sugP);
                 }
                 if (i > 0) {
@@ -1687,59 +1811,70 @@ public class boardview extends View {
 
     private void drawKey(Canvas c, Key k, int r, float ga, float dy, float sk) {
         RectF rc = k.r;
-        boolean accent = k.kind == K_ENTER || (k.kind == K_SHIFT && shift > 0);
+        boolean accent = k.kind == K_ENTER && !skin.black || (k.kind == K_SHIFT && shift > 0);
         float sc = (animOn ? 1f - 0.06f * k.press : 1f) * sk;
         c.save();
         c.translate(0f, dy);
         if (sc != 1f) c.scale(sc, sc, rc.centerX(), rc.centerY());
         float off = d * 1.5f;
-        shadowP.setColor(skin.shadow);
-        shadowP.setAlpha((int) (Color.alpha(skin.shadow) * ga * solid * solid));
-        c.drawRoundRect(rc.left, rc.top + off, rc.right, rc.bottom + off, rad, rad, shadowP);
-        fillP.setShader(accent ? accSh[r] : k.fn ? fnSh[r] : keySh[r]);
-        fillP.setAlpha((int) (255 * ga * (accent ? Math.max(0.25f, solid) : solid)));
-        c.drawRoundRect(rc, rad, rad, fillP);
-        if (liquid) {
-            fillP.setShader(glossSh[r]);
-            fillP.setAlpha((int) (255 * ga * (0.35f + 0.65f * solid)));
-            c.drawRoundRect(rc.left + d, rc.top + d, rc.right - d, rc.centerY() + d * 3f, rad, rad, fillP);
+        boolean glassy = liquid && !skin.mono;
+        float body = solid;
+        if (!glassy) {
+            shadowP.setColor(skin.shadow);
+            shadowP.setAlpha((int) (Color.alpha(skin.shadow) * ga * body * body));
+            c.drawRoundRect(rc.left, rc.top + off, rc.right, rc.bottom + off, rad, rad, shadowP);
         }
+        if (glassy && !accent) {
+            fillP.setShader(null);
+            fillP.setColor(0xFFFFFFFF);
+            fillP.setAlpha((int) ((skin.dark ? (k.fn ? 34 : 52) : (k.fn ? 72 : 112)) * ga * (0.4f + 0.6f * solid) / 0.82f));
+        } else {
+            fillP.setShader(accent ? accSh[r] : k.fn ? fnSh[r] : keySh[r]);
+            if (accent && skin.black) {
+                fillP.setShader(null);
+                fillP.setColor(0xFFD8D8D8);
+            }
+            fillP.setAlpha((int) (255 * ga * (accent ? Math.max(0.25f, body) : body)));
+        }
+        c.drawRoundRect(rc, rad, rad, fillP);
         if (k.press > 0.01f) {
-            overP.setColor(skin.dark || k.kind == K_SPACE ? 0xFFFFFFFF : skin.mark);
+            overP.setColor(glassy ? 0xFF000000 : skin.dark || k.kind == K_SPACE ? 0xFFFFFFFF : skin.mark);
             overP.setAlpha((int) ((skin.dark ? 54 : 44) * k.press * ga));
             c.drawRoundRect(rc, rad, rad, overP);
         }
-        if (liquid) {
-            rimP.setStrokeWidth(Math.max(1f, d * 1.3f));
+        if (glassy) {
+            rimP.setStrokeWidth(Math.max(1f, d));
             rimP.setShader(rimSh[r]);
-            rimP.setAlpha((int) (255 * ga * (0.75f + 0.25f * solid)));
+            rimP.setAlpha((int) (235 * ga));
         } else {
             rimP.setShader(null);
             rimP.setColor(skin.hair);
             rimP.setAlpha((int) (Color.alpha(skin.hair) * ga));
         }
         float hw = rimP.getStrokeWidth() / 2f;
-        c.drawRoundRect(rc.left + hw, rc.top + hw, rc.right - hw, rc.bottom - hw, rad - hw, rad - hw, rimP);
+        if (!skin.black) c.drawRoundRect(rc.left + hw, rc.top + hw, rc.right - hw, rc.bottom - hw, rad - hw, rad - hw, rimP);
         drawLabel(c, k, accent, ga);
         c.restore();
     }
 
     private void drawLabel(Canvas c, Key k, boolean accent, float ga) {
         RectF rc = k.r;
+        boolean bare = skin.mono && solid < 0.45f && !accent;
         float cx = rc.centerX(), cy = rc.centerY();
-        int ink = accent ? skin.onAccent : skin.text;
+        int ink = accent ? skin.onAccent : (bare ? skin.text : skin.ink);
+        if (skin.black && k.kind == K_ENTER) ink = (bare ? skin.text : skin.ink);
         float cf = 1f - 0.86f * cursorFade;
         switch (k.kind) {
             case K_CHAR: {
                 boolean up = page == 0 && shift > 0;
                 String s = up ? k.up : k.low;
                 Paint p = k.num ? numP : keyP;
-                p.setColor(skin.text);
+                p.setColor((bare ? skin.text : skin.ink));
                 p.setAlpha((int) (255 * ga * cf));
                 float o = k.num ? offNum : (up || page != 0 ? offUp : offLow);
                 c.drawText(s, cx, cy + o, p);
                 if (k.hint != null && page == 0) {
-                    hintP.setColor(skin.text);
+                    hintP.setColor((bare ? skin.text : skin.ink));
                     hintP.setAlpha((int) (110 * ga * cf));
                     c.drawText(k.hint, rc.right - d * 5f, rc.top + hintSize + d * 3f, hintP);
                 }
@@ -1766,14 +1901,14 @@ public class boardview extends View {
                 break;
             case K_SPACE: {
                 if (cursorFade > 0.01f) {
-                    iconP.setColor(skin.text);
+                    iconP.setColor((bare ? skin.text : skin.ink));
                     iconP.setAlpha((int) (255 * cursorFade * ga));
                     float sh = (float) Math.sin(SystemClock.uptimeMillis() / 140.0) * d * 2f * cursorFade;
                     Icons.draw(c, Icons.CHEVRON_L, cx - d * 26f + sh, cy, d * 6f, iconP, false);
                     Icons.draw(c, Icons.CHEVRON_R, cx + d * 26f - sh, cy, d * 6f, iconP, false);
                     iconP.setAlpha(255);
                 }
-                fnP.setColor(skin.sub);
+                fnP.setColor((bare ? skin.sub : skin.inkSub));
                 fnP.setAlpha((int) (255 * ga * (1f - cursorFade)));
                 c.drawText(k.low, cx, cy + offFn, fnP);
                 break;
@@ -1787,6 +1922,119 @@ public class boardview extends View {
         }
     }
 
+    private void drawPopText(Canvas c, Pop p) {
+        float size = p.key.kind == K_CHAR ? Math.min(p.b.height() * 0.62f, letterSize * 1.45f) : Math.min(p.b.height() * 0.4f, fnSize);
+        popP.setTextSize(size);
+        float room = p.b.width() * 0.72f, wide = popP.measureText(p.text);
+        if (wide > room) size *= room / wide;
+        popP.setTextSize(size);
+        popP.getTextBounds(p.text, 0, p.text.length(), tb);
+        float high = p.b.height() * 0.64f;
+        if (tb.height() > high) {
+            popP.setTextSize(size * high / tb.height());
+            popP.getTextBounds(p.text, 0, p.text.length(), tb);
+        }
+        Paint.Align align = popP.getTextAlign();
+        popP.setTextAlign(Paint.Align.LEFT);
+        c.drawText(p.text, p.b.centerX() - tb.exactCenterX(), p.b.centerY() - tb.exactCenterY(), popP);
+        popP.setTextAlign(align);
+    }
+
+    private android.widget.PopupWindow bubble;
+    private LiveGlass bubbleGlass;
+    private final Object bubbleKey = new Object();
+    private final Runnable bubbleGone = this::dropBubble;
+
+    void showBubble(View scene, View cell, final String glyph) {
+        dropBubble();
+        if (!previewOn || skin == null || cell.getWindowToken() == null || cell.getWidth() <= 0) return;
+        int[] at = new int[2], from = new int[2];
+        cell.getLocationInWindow(at);
+        scene.getLocationInWindow(from);
+        final float kw = cell.getWidth(), kh = cell.getHeight(), pad = d * 20f;
+        float bw = Math.max(d * 56f, kw * 1.2f), bh = Math.max(d * 56f, kh * 1.2f);
+        final int w = (int) Math.ceil(Math.max(bw, kw) + pad * 2f), h = (int) Math.ceil(bh + kh + d * 3f + pad * 2f);
+        int x = Math.round(at[0] + kw / 2f - w / 2f);
+        x = Math.max(0, Math.min(x, scene.getRootView().getWidth() - w));
+        final int y = Math.round(at[1] + kh + pad - h);
+        final RectF key = new RectF(at[0] - x, h - pad - kh, at[0] - x + kw, h - pad);
+        float left = Math.max(d * 3f, Math.min(key.centerX() - bw / 2f, w - bw - d * 3f));
+        final RectF head = new RectF(left, key.top - d * 3f - bh, left + bw, key.top - d * 3f);
+        final float round = d * 14f;
+        float yb = head.bottom - round, yk = key.top + d * 9f, ym = (yb + yk) / 2f;
+        Path stem = new Path();
+        stem.moveTo(head.left, yb);
+        stem.lineTo(head.right, yb);
+        stem.cubicTo(head.right, ym, key.right, ym, key.right, yk);
+        stem.lineTo(key.left, yk);
+        stem.cubicTo(key.left, ym, head.left, ym, head.left, yb);
+        stem.close();
+        Path foot = new Path();
+        foot.addRoundRect(key, rad, rad, Path.Direction.CW);
+        final Path shape = new Path();
+        shape.addRoundRect(head, round, round, Path.Direction.CW);
+        shape.op(stem, Path.Op.UNION);
+        shape.op(foot, Path.Op.UNION);
+        if (popGlass && android.os.Build.VERSION.SDK_INT >= 33) {
+            if (bubbleGlass == null) bubbleGlass = new LiveGlass();
+            Canvas into = bubbleGlass.begin(w, h);
+            if (glass != null) {
+                View owner = this;
+                while (owner.getBackground() != glass && owner.getParent() instanceof View) owner = (View) owner.getParent();
+                int[] base = new int[2];
+                owner.getLocationInWindow(base);
+                into.save();
+                into.translate(base[0] - x, base[1] - y);
+                glass.draw(into);
+                into.restore();
+            }
+            into.save();
+            into.translate(from[0] - x, from[1] - y);
+            scene.draw(into);
+            into.restore();
+            bubbleGlass.end();
+        }
+        final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ink.setTextSize(d * 34f);
+        ink.setTextAlign(Paint.Align.CENTER);
+        ink.setColor(skin.text);
+        View sheet = new View(getContext()) {
+            @Override
+            protected void onDraw(Canvas c) {
+                if (popGlass && bubbleGlass != null && android.os.Build.VERSION.SDK_INT >= 33 && c.isHardwareAccelerated() && bubbleGlass.ready()) {
+                    c.save();
+                    c.clipPath(shape);
+                    bubbleGlass.draw(c, bubbleKey, head, key, round, rad, key.top + d * 9f, d, 1f, frost());
+                    c.restore();
+                    rim(c, shape, head.top, key.bottom, 1f);
+                } else {
+                    popFill.setColor(skin.pop);
+                    c.drawPath(shape, popFill);
+                    popRim.setColor(skin.dark ? 0xFFFFFFFF : 0xFF16202E);
+                    popRim.setAlpha(skin.dark ? 90 : 36);
+                    if (!skin.black) c.drawPath(shape, popRim);
+                }
+                c.drawText(glyph, head.centerX(), head.centerY() - (ink.ascent() + ink.descent()) / 2f, ink);
+            }
+        };
+        bubble = new android.widget.PopupWindow(sheet, w, h);
+        bubble.setTouchable(false);
+        bubble.setClippingEnabled(false);
+        bubble.setAnimationStyle(0);
+        bubble.showAtLocation(cell, android.view.Gravity.NO_GRAVITY, x, y);
+    }
+
+    void hideBubble() {
+        handler.removeCallbacks(bubbleGone);
+        handler.postDelayed(bubbleGone, 70);
+    }
+
+    void dropBubble() {
+        handler.removeCallbacks(bubbleGone);
+        if (bubble != null) bubble.dismiss();
+        bubble = null;
+    }
+
     private void drawPops(Canvas c) {
         for (Pop p : pops) {
             if (!p.live) continue;
@@ -1794,56 +2042,138 @@ public class boardview extends View {
             if (a <= 0.01f) continue;
             float s = 0.7f + 0.3f * Math.min(1.15f, p.pos);
             c.save();
+            if (popGlass) glassPop(c, p, a);
             c.translate(0f, (1f - Math.min(1f, p.pos)) * d * 10f);
             c.scale(s, s, p.key.r.centerX(), p.key.r.bottom);
-            popFill.setColor(skin.bubble);
-            popFill.setAlpha((int) (Color.alpha(skin.bubble) * a));
-            c.drawPath(p.path, popFill);
-            popRim.setColor(skin.dark ? 0xFFFFFFFF : 0xFF16202E);
-            popRim.setAlpha((int) ((skin.dark ? 90 : 36) * a));
-            c.drawPath(p.path, popRim);
+            if (!popGlass) {
+                popFill.setColor(skin.pop);
+                popFill.setAlpha((int) (Color.alpha(skin.pop) * a));
+                c.drawPath(p.path, popFill);
+                popRim.setColor(skin.dark ? 0xFFFFFFFF : 0xFF16202E);
+                popRim.setAlpha((int) ((skin.dark ? 90 : 36) * a));
+                if (!skin.black) c.drawPath(p.path, popRim);
+            }
             popP.setColor(skin.text);
             popP.setAlpha((int) (255 * a));
-            popP.setTextSize(p.key.kind == K_ENTER ? fnSize : letterSize * 1.45f);
             int kind = p.key.kind;
             if (kind == K_DEL || kind == K_SHIFT || kind == K_ENTER) {
                 iconP.setColor(skin.text);
                 iconP.setAlpha((int) (255 * a));
-                Icons.draw(c, kind == K_DEL ? Icons.BACK : kind == K_SHIFT ? Icons.SHIFT : enterIcon, p.b.centerX(), p.b.centerY(), d * 8f, iconP, kind == K_SHIFT && shift > 0);
+                Icons.draw(c, kind == K_DEL ? Icons.BACK : kind == K_SHIFT ? Icons.SHIFT : enterIcon, p.b.centerX(), p.b.centerY(), Math.max(d * 8f, p.b.height() * 0.16f), iconP, kind == K_SHIFT && shift > 0);
                 iconP.setAlpha(255);
             } else {
-                c.drawText(p.text, p.b.centerX(), p.b.centerY() + centerOff(popP, popP.getTextSize(), "H") * 0.9f, popP);
+                drawPopText(c, p);
             }
             c.restore();
         }
     }
 
+    private LiveGlass live;
+    private final Paint paneP = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private boolean popping() {
+        for (Pop p : pops) if (p.live && p.pos > 0.01f) return true;
+        return altLive && altA > 0.01f;
+    }
+
+    private void record() {
+        if (live == null) live = new LiveGlass();
+        Canvas into = live.begin(getWidth(), getHeight());
+        if (glass != null) {
+            float gx = 0f, gy = 0f;
+            View v = this;
+            while (v.getBackground() != glass && v.getParent() instanceof View) {
+                gx += v.getLeft();
+                gy += v.getTop();
+                v = (View) v.getParent();
+            }
+            into.save();
+            into.translate(-gx, -gy);
+            glass.draw(into);
+            into.restore();
+        }
+        if (snowLayer != null) snowLayer.copy(into);
+        if (menuBar) drawBar(into);
+        else drawFoot(into);
+        if (keysA > 0.01f) drawKeys(into);
+        live.end();
+    }
+
+    private float frost() {
+        int ink = skin.text;
+        boolean darkInk = ((ink >> 16 & 255) * 3 + (ink >> 8 & 255) * 6 + (ink & 255)) / 10 < 128;
+        return darkInk ? 0.3f : 0.13f;
+    }
+
+    private boolean lens(Canvas c) {
+        return live != null && android.os.Build.VERSION.SDK_INT >= 33 && c.isHardwareAccelerated() && live.ready();
+    }
+
+    private void tint(Canvas c, Path shape, float a) {
+        paneP.setColor(0xFFFFFFFF);
+        paneP.setAlpha((int) (255 * frost() * a));
+        c.drawPath(shape, paneP);
+    }
+
+    private void rim(Canvas c, Path shape, float top, float bottom, float a) {
+        popRim.setShader(new LinearGradient(0f, top, 0f, bottom, new int[]{0x8CFFFFFF, 0x38FFFFFF, 0x24FFFFFF, 0x30FFFFFF, 0x66FFFFFF}, new float[]{0f, 0.2f, 0.5f, 0.8f, 1f}, Shader.TileMode.CLAMP));
+        popRim.setColor(0xFF000000);
+        popRim.setAlpha((int) (255 * a));
+        c.drawPath(shape, popRim);
+        popRim.setShader(null);
+    }
+
+    private void glassPop(Canvas c, Pop p, float a) {
+        if (p.b.width() < 2f || p.b.height() < 2f) return;
+        if (lens(c)) {
+            c.save();
+            c.clipPath(p.path);
+            live.draw(c, p, p.b, p.key.r, d * 14f, rad, p.key.r.top + d * 9f, d, a, frost());
+            c.restore();
+        } else tint(c, p.path, a);
+        rim(c, p.path, p.b.top, p.key.r.bottom, a);
+    }
+
     private void drawAlt(Canvas c) {
         if (!altLive || altA <= 0.01f) return;
         float a = clamp(altA);
-        float s = 0.9f + 0.1f * a;
         c.save();
-        c.scale(s, s, altR.centerX(), altR.bottom);
-        float R = altR.height() / 2f;
-        popFill.setColor(skin.bubble);
-        popFill.setAlpha((int) (Color.alpha(skin.bubble) * a));
-        c.drawRoundRect(altR, R, R, popFill);
-        popRim.setColor(skin.dark ? 0xFFFFFFFF : 0xFF16202E);
-        popRim.setAlpha((int) ((skin.dark ? 90 : 36) * a));
-        c.drawRoundRect(altR, R, R, popRim);
-        for (int i = 0; i < altChars.length; i++) {
+        if (altChars.length > 1) {
+            float grow = 0.9f + 0.1f * a;
+            c.scale(grow, grow, altR.centerX(), altR.bottom);
+        }
+        if (popGlass) {
+            if (lens(c)) {
+                c.save();
+                c.clipPath(altPath);
+                if (altChars.length > 1) live.draw(c, altR, altR, altR, altR.height() / 2f, altR.height() / 2f, altR.bottom, d, a, frost());
+                else live.draw(c, altR, altR, altKey.r, d * 14f, rad, altKey.r.top + d * 9f, d, a, frost());
+                c.restore();
+            } else tint(c, altPath, a);
+            rim(c, altPath, altR.top, altChars.length > 1 ? altR.bottom : altKey.r.bottom, a);
+        } else {
+            popFill.setColor(skin.pop);
+            popFill.setAlpha((int) (Color.alpha(skin.pop) * a));
+            c.drawPath(altPath, popFill);
+            popRim.setColor(skin.dark ? 0xFFFFFFFF : 0xFF16202E);
+            popRim.setAlpha((int) ((skin.dark ? 90 : 36) * a));
+            if (!skin.black) c.drawPath(altPath, popRim);
+        }
+        int n = altChars.length;
+        float size = n == 1 ? Math.min(altR.height() * 0.62f, letterSize * 1.45f) : Math.min(d * 28f, letterSize * 0.95f);
+        for (int i = 0; i < n; i++) {
             float x0 = altR.left + d * 6f + i * altCw;
-            float cx = x0 + altCw / 2f;
-            if (i == altSel) {
+            float cx = n == 1 ? altR.centerX() : x0 + altCw / 2f;
+            if (n > 1 && i == altSel) {
                 flat.setColor(skin.mark);
                 flat.setAlpha((int) (255 * a));
                 tmpR.set(x0 + d * 1f, altR.top + d * 5f, x0 + altCw - d * 1f, altR.bottom - d * 5f);
                 c.drawRoundRect(tmpR, d * 10f, d * 10f, flat);
             }
-            popP.setTextSize(letterSize * 0.95f);
-            popP.setColor(i == altSel ? skin.onAccent : skin.text);
+            popP.setTextSize(size);
+            popP.setColor(n > 1 && i == altSel ? skin.onAccent : skin.text);
             popP.setAlpha((int) (255 * a));
-            c.drawText(altChars[i], cx, altR.centerY() + centerOff(popP, letterSize * 0.95f, "H"), popP);
+            c.drawText(altChars[i], cx, altR.centerY() + centerOff(popP, size, "H"), popP);
         }
         c.restore();
     }
@@ -1854,6 +2184,7 @@ public class boardview extends View {
             handler.removeCallbacks(p.longPress);
             handler.removeCallbacks(p.repeat);
         }
+        closeOver();
         super.onDetachedFromWindow();
     }
 }

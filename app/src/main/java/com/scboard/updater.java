@@ -2,6 +2,10 @@ package com.scboard;
 
 import java.io.OutputStream;
 import java.io.InputStream;
+import android.provider.Settings;
+import android.content.pm.PackageInstaller;
+import android.content.res.ColorStateList;
+import android.widget.ProgressBar;
 import java.io.IOException;
 import android.widget.TextView;
 import android.widget.LinearLayout;
@@ -9,18 +13,14 @@ import android.view.WindowManager;
 import android.view.Window;
 import android.view.View;
 import android.view.Gravity;
-import android.provider.Settings;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Color;
-import android.content.pm.PackageInstaller;
 import android.app.PendingIntent;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Dialog;
 import android.app.Activity;
-import android.content.res.ColorStateList;
-import android.widget.ProgressBar;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -53,10 +53,22 @@ final class Updater {
 
     private static View greeting;
 
+    static boolean greeted(Context c) {
+        try {
+            return store(c).getLong("greeted", 0) == c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return true;
+        }
+    }
+
     static void offer(Activity a, Skin s) {
-        if (welcome(a, s) || !needed(a) || a.isFinishing() || store(a).getString("seen", "").equals(tag(a))) return;
+        if (welcome(a, s) || a.getSharedPreferences("l", Context.MODE_PRIVATE).getBoolean("pending", false) || !needed(a) || a.isFinishing() || store(a).getString("seen", "").equals(tag(a))) return;
         store(a).edit().putString("seen", tag(a)).apply();
         popup(a, s);
+    }
+
+    static boolean covering(Activity a) {
+        return showing(a) || greeting != null && greeting.getParent() != null && greeting.getContext() == a;
     }
 
     private static boolean welcome(Activity a, Skin s) {
@@ -113,13 +125,11 @@ final class Updater {
         enter.setOnClickListener(v -> {
             enter.setEnabled(false);
             store(a).edit().putLong("greeted", installed).apply();
-            int[] at = new int[2];
-            enter.getLocationInWindow(at);
-            float x = at[0] + enter.getWidth() / 2f, y = at[1] + enter.getHeight() / 2f;
-            android.graphics.Bitmap before = GenieFrame.capture(decor);
-            decor.removeView(page);
             greeting = null;
-            ThemeWave.play(a, before, x, y, Theme.wave(java.util.Arrays.asList(Theme.ALL).indexOf(s.p)));
+            Fade.leave(page, () -> decor.removeView(page));
+            Fade.after(a.findViewById(android.R.id.content), () -> {
+            });
+            if (a instanceof settingsactivity) ((settingsactivity) a).arrive();
         });
         int order = 0;
         for (View part : new View[]{logo, title, body, enter}) {
@@ -131,8 +141,13 @@ final class Updater {
         greeting = page;
         decor.addView(page, new android.view.ViewGroup.LayoutParams(-1, -1));
         page.requestApplyInsets();
+        if (android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) page.postDelayed(() -> {
+            if (page.getParent() != null && !a.isFinishing()) a.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }, 700);
         return true;
     }
+
+    private static final String[] NEWS = {"New user interface", "New typing sound", "2 new keyboard themes"};
 
     static android.graphics.Bitmap logo(Context c) {
         int size = Ui.dp(c, 112), extra = size / 4;
@@ -236,7 +251,7 @@ final class Updater {
         TextView[] rows = new TextView[lines.length];
         for (int i = 0; i < lines.length; i++) {
             rows[i] = Ui.text(a, s, "", 13f, s.sub);
-            rows[i].setText(bullet(a, s, lines[i]));
+            rows[i].setText(bullet(a, s, L.t(a, lines[i])));
             rows[i].setPadding(0, Ui.dp(a, 8), 0, 0);
             list.addView(rows[i]);
         }
@@ -244,6 +259,7 @@ final class Updater {
         String code = L.code(a), target = code.equals("zh") ? "zh-CN" : code;
         new Thread(() -> {
             for (int i = 0; i < lines.length; i++) {
+                if (java.util.Arrays.asList(NEWS).contains(lines[i])) continue;
                 try {
                     String done = Translator.translate(lines[i], "auto", target);
                     TextView row = rows[i];
@@ -274,7 +290,7 @@ final class Updater {
     private static final int NOTE = 41;
 
     private static java.io.File apk(Context c) {
-        return new java.io.File(c.getFilesDir(), "update-" + tag(c) + ".apk");
+        return new java.io.File(c.getFilesDir(), "update" + tag(c).replaceAll("[^0-9]", "") + ".apk");
     }
 
     private static void tidy(Context c) {
@@ -282,7 +298,7 @@ final class Updater {
         if (files == null) return;
         String keep = needed(c) ? apk(c).getName() : "";
         for (java.io.File f : files) {
-            if (f.getName().startsWith("update-") && f.getName().endsWith(".apk") && !f.getName().equals(keep)) f.delete();
+            if (f.getName().startsWith("update") && f.getName().endsWith(".apk") && !f.getName().equals(keep)) f.delete();
         }
     }
 
@@ -305,7 +321,7 @@ final class Updater {
         NotificationManager manager = c.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return false;
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Update", NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent open = PendingIntent.getActivity(c, NOTE, new Intent(c, settingsactivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(c, NOTE, new Intent(c, settingsactivity.class).putExtra("update", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = new Notification.Builder(c, CHANNEL)
             .setSmallIcon(R.drawable.updateicon)
             .setContentTitle(L.t(c, "SCboard update") + " " + store(c).getString("latest", ""))
@@ -391,7 +407,7 @@ final class Updater {
 
         Page(Activity a, Skin s) {
             root = new android.widget.FrameLayout(a);
-            root.setBackgroundColor(surface(s));
+            root.setBackgroundColor(0xFF000000);
             root.setClickable(true);
             LinearLayout column = new LinearLayout(a);
             column.setOrientation(LinearLayout.VERTICAL);
@@ -403,10 +419,12 @@ final class Updater {
             column.addView(arrow, corner);
             android.widget.ScrollView scroll = new android.widget.ScrollView(a);
             scroll.setVerticalScrollBarEnabled(false);
+            scroll.setPadding(0, Ui.dp(a, 16), 0, Ui.dp(a, 16));
             body = new LinearLayout(a);
             body.setOrientation(LinearLayout.VERTICAL);
             body.setGravity(Gravity.CENTER_HORIZONTAL);
-            body.setPadding(0, Ui.dp(a, 48), 0, Ui.dp(a, 16));
+            body.setPadding(Ui.dp(a, 20), Ui.dp(a, 32), Ui.dp(a, 20), Ui.dp(a, 28));
+            body.setBackground(new LensCard(a, 36));
             android.widget.ImageView logo = new android.widget.ImageView(a);
             logo.setImageBitmap(logo(a));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(Ui.dp(a, 96), Ui.dp(a, 96));
@@ -429,10 +447,6 @@ final class Updater {
         return screen != null && screen.getContext() == a;
     }
 
-    private static int wave(Skin s) {
-        return Theme.wave(java.util.Arrays.asList(Theme.ALL).indexOf(s.p));
-    }
-
     private static void open(Activity a, Skin s, View page) {
         android.view.ViewGroup decor = (android.view.ViewGroup) a.getWindow().getDecorView();
         View old = showing(a) ? screen : null;
@@ -447,12 +461,12 @@ final class Updater {
         screen = page;
         Runnable enter = () -> {
             if (screen != page) return;
-            android.graphics.Bitmap before = decor.getWidth() > 0 ? GenieFrame.capture(decor) : null;
             if (old != null) decor.removeView(old);
             decor.addView(page, new android.view.ViewGroup.LayoutParams(-1, -1));
             page.requestApplyInsets();
-            float[] at = origin(a);
-            ThemeWave.play(a, before, at[0], at[1], wave(s));
+            if (old == null) Fade.leave(a.findViewById(android.R.id.content), () -> {
+            });
+            Fade.enter(page, 0);
         };
         if (decor.getWidth() > 0) enter.run();
         else decor.post(enter);
@@ -461,17 +475,12 @@ final class Updater {
     private static void close(Activity a, Skin s, View page) {
         if (screen != page || page == null) return;
         android.view.ViewGroup decor = (android.view.ViewGroup) a.getWindow().getDecorView();
-        View arrow = page.findViewWithTag("arrow");
-        int[] spot = new int[2];
-        arrow.getLocationInWindow(spot);
-        float x = spot[0] + arrow.getWidth() / 2f, y = spot[1] + arrow.getHeight() / 2f;
-        android.graphics.Bitmap before = GenieFrame.capture(decor);
-        decor.removeView(page);
         screen = null;
         if (android.os.Build.VERSION.SDK_INT >= 33 && registered != null) a.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) registered);
         registered = null;
         leave = null;
-        ThemeWave.play(a, before, x, y, wave(s));
+        Fade.back(a.findViewById(android.R.id.content));
+        Fade.leave(page, () -> decor.removeView(page));
     }
 
     private static TextView line(Activity a, Skin s, LinearLayout into, String text, float size, int color, int top) {
@@ -496,7 +505,7 @@ final class Updater {
         title.getPaint().setFakeBoldText(true);
         TextView detail = line(a, s, page.body, "", 15f, s.sub, 10);
         detail.setText("v" + version);
-        Spin wheel = new Spin(a, s.black ? Color.WHITE : wave(s));
+        Spin wheel = new Spin(a, s);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(Ui.dp(a, 48), Ui.dp(a, 48));
         size.topMargin = Ui.dp(a, 24);
         page.body.addView(wheel, size);
@@ -517,6 +526,7 @@ final class Updater {
             } else {
                 title.setText(L.t(a, "Your SCboard is up to date"));
                 title.setGravity(Gravity.CENTER);
+                changes(a, s, page.body);
             }
         }));
     }
@@ -536,14 +546,26 @@ final class Updater {
         TextView title = line(a, s, page.body, "Update available", 24f, s.text, 0);
         title.getPaint().setFakeBoldText(true);
         info = line(a, s, page.body, "", 15f, s.sub, 10);
-        info.setText("v" + store(a).getString("latest", ""));
+        try {
+            info.setText("v" + a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName + "  \u2192  v" + store(a).getString("latest", ""));
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            info.setText("v" + store(a).getString("latest", ""));
+        }
+        weight(a, s, page.body);
         changes(a, s, page.body);
         bar = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100);
+        bar.setMax(1000);
         bar.setProgressTintList(ColorStateList.valueOf(s.mark));
         LinearLayout row = new LinearLayout(a);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setVisibility(View.INVISIBLE);
         row.addView(bar, new LinearLayout.LayoutParams(0, Ui.dp(a, 8), 1f));
+        progress = Ui.text(a, s, "", 14f, s.text);
+        progress.setGravity(Gravity.END);
+        progress.setMinWidth(Ui.dp(a, 56));
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
+        beside.leftMargin = Ui.dp(a, 12);
+        row.addView(progress, beside);
         cancel = Ui.cross(a, s.text);
         cancel.setOnClickListener(v -> {
             stop = true;
@@ -552,13 +574,71 @@ final class Updater {
         LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(Ui.dp(a, 40), Ui.dp(a, 40));
         end.leftMargin = Ui.dp(a, 8);
         row.addView(cancel, end);
-        page.foot.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        progress = line(a, s, page.foot, "", 15f, s.text, 10);
         button = choice(a, s, "Update now", true);
+        button.setTextSize(15f);
         button.setOnClickListener(v -> install(a));
-        wide(a, page.foot, button);
+        android.widget.FrameLayout slot = new android.widget.FrameLayout(a);
+        slot.addView(row, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        slot.addView(button, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams hold = new LinearLayout.LayoutParams(-1, Ui.dp(a, 48));
+        hold.topMargin = Ui.dp(a, 8);
+        page.foot.addView(slot, hold);
         downloading(busy);
         open(a, s, page.root);
+    }
+
+    private static String decimal(double value) {
+        return String.format(new java.util.Locale("id", "ID"), "%.1f", value);
+    }
+
+    private static void weight(Activity a, Skin s, LinearLayout into) {
+        LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ImageView icon = new android.widget.ImageView(a);
+        icon.setImageResource(R.drawable.downloadicon);
+        icon.setColorFilter(s.sub);
+        row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(a, 18), Ui.dp(a, 18)));
+        TextView text = Ui.text(a, s, "", 14f, s.sub);
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
+        beside.leftMargin = Ui.dp(a, 6);
+        row.addView(text, beside);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-2, -2);
+        place.topMargin = Ui.dp(a, 10);
+        into.addView(row, place);
+        final String release = tag(a);
+        long known = release.equals(store(a).getString("sizefor", "")) ? store(a).getLong("size", 0) : 0;
+        Spin wheel = new Spin(a, s);
+        row.addView(wheel, 0, new LinearLayout.LayoutParams(Ui.dp(a, 18), Ui.dp(a, 18)));
+        if (known > 0) {
+            text.setText(decimal(known / 1048576.0) + " MB");
+            wheel.setVisibility(View.GONE);
+        } else icon.setVisibility(View.GONE);
+        final Context app = a.getApplicationContext();
+        new Thread(() -> {
+            HttpURLConnection h = null;
+            try {
+                h = (HttpURLConnection) new URL(APK_URL).openConnection();
+                h.setRequestMethod("HEAD");
+                h.setConnectTimeout(8000);
+                h.setReadTimeout(8000);
+                h.setRequestProperty("Accept-Encoding", "identity");
+                long total = h.getResponseCode() == 200 ? h.getContentLengthLong() : 0;
+                if (total <= 0) {
+                    row.post(() -> wheel.setVisibility(View.GONE));
+                    return;
+                }
+                store(app).edit().putLong("size", total).putString("sizefor", release).apply();
+                row.post(() -> {
+                    text.setText(decimal(total / 1048576.0) + " MB");
+                    wheel.setVisibility(View.GONE);
+                    icon.setVisibility(View.VISIBLE);
+                });
+            } catch (Exception ignored) {
+                row.post(() -> wheel.setVisibility(View.GONE));
+            } finally {
+                if (h != null) h.disconnect();
+            }
+        }).start();
     }
 
     static void failed(Context c, int status) {
@@ -574,10 +654,22 @@ final class Updater {
 
     private static void downloading(boolean on) {
         button.setText(L.t(button.getContext(), apk(button.getContext()).exists() ? "Install" : "Update now"));
-        button.setVisibility(on ? View.GONE : View.VISIBLE);
-        ((View) bar.getParent()).setVisibility(on ? View.VISIBLE : View.GONE);
+        View track = (View) bar.getParent();
         cancel.setVisibility(on && !stop ? View.VISIBLE : View.INVISIBLE);
-        progress.setVisibility(on ? View.VISIBLE : View.GONE);
+        View next = on ? track : button, last = on ? button : track;
+        next.animate().cancel();
+        last.animate().cancel();
+        next.setScaleX(1f);
+        next.setScaleY(1f);
+        if (next.getVisibility() == View.VISIBLE) {
+            next.setAlpha(1f);
+            last.setVisibility(View.INVISIBLE);
+            return;
+        }
+        next.setAlpha(0f);
+        next.setVisibility(View.VISIBLE);
+        next.animate().alpha(1f).setStartDelay(0).setDuration(280).start();
+        last.animate().alpha(0f).setStartDelay(0).setDuration(180).withEndAction(() -> last.setVisibility(View.INVISIBLE)).start();
     }
 
     private static void install(Activity a) {
@@ -590,7 +682,7 @@ final class Updater {
         stop = false;
         downloading(true);
         bar.setProgress(0);
-        progress.setText("0%");
+        progress.setText("0,0%");
         bar.setIndeterminate(false);
         note(a.getApplicationContext(), "0%", 0);
         final Context app = a.getApplicationContext();
@@ -604,7 +696,7 @@ final class Updater {
                 info.post(() -> {
                     cancel.setVisibility(View.INVISIBLE);
                     bar.setIndeterminate(false);
-                    bar.setProgress(100);
+                    bar.setProgress(1000, true);
                     progress.setText(L.t(app, "Installing\u2026"));
                 });
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -654,19 +746,22 @@ final class Updater {
         long sum = 0;
         try (InputStream in = h.getInputStream(); OutputStream out = new java.io.FileOutputStream(part)) {
             byte[] buffer = new byte[65536];
-            int n, shown = -1;
+            int n, shown = -1, told = -1;
             while (!stop && (n = in.read(buffer)) != -1) {
                 out.write(buffer, 0, n);
                 sum += n;
-                int percent = total > 0 ? (int) Math.min(100, sum * 100 / total) : (int) (sum >> 18);
-                if (percent == shown) continue;
-                shown = percent;
-                if (total > 0) note(app, percent + "%", percent);
-                final String size = total > 0 ? percent + "%" : String.format(java.util.Locale.US, "%.1f MB", sum / 1048576f);
+                int step = total > 0 ? (int) Math.min(1000, sum * 1000 / total) : (int) (sum / 104857);
+                if (step == shown) continue;
+                shown = step;
+                if (total > 0 && step / 10 != told) {
+                    told = step / 10;
+                    note(app, told + "%", told);
+                }
+                final String size = total > 0 ? decimal(step / 10.0) + "%" : decimal(sum / 1048576.0) + " MB";
                 info.post(() -> {
                     progress.setText(size);
                     bar.setIndeterminate(total <= 0);
-                    if (total > 0) bar.setProgress(percent, true);
+                    if (total > 0) bar.setProgress(step, true);
                 });
             }
         }

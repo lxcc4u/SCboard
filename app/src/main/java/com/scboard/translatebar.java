@@ -27,6 +27,8 @@ final class TranslateBar extends LinearLayout {
     final EditText box;
     private final TextView source, target;
     private final View swapper;
+    private final Spin wheel;
+    private int pending;
 
     TranslateBar(Context c, Skin s, String from, String to, Listener l) {
         super(c);
@@ -40,7 +42,7 @@ final class TranslateBar extends LinearLayout {
         row.addView(source, new LayoutParams(0, Ui.dp(c, 38), 1f));
 
         View swap = new SwapIcon(c, s.text);
-        swap.setContentDescription("Swap languages");
+        swap.setContentDescription(L.t(getContext(), "Swap languages"));
         swapper = swap;
         swap.setBackground(Ui.card(c, s, 17));
         Ui.press(swap);
@@ -55,6 +57,7 @@ final class TranslateBar extends LinearLayout {
         addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         box = new EditText(c);
+        box.setTypeface(Fonts.get(c));
         box.setHint(L.t(box.getContext(), "Type here to translate"));
         box.setHintTextColor(s.sub);
         box.setTextColor(s.text);
@@ -83,7 +86,36 @@ final class TranslateBar extends LinearLayout {
         LayoutParams bp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         bp.topMargin = Ui.dp(c, 8);
         addView(box, bp);
+
+        LinearLayout note = new LinearLayout(c);
+        note.setGravity(Gravity.CENTER);
+        TextView mark = Ui.text(c, s, "i", 9f, s.sub);
+        mark.setGravity(Gravity.CENTER);
+        mark.setIncludeFontPadding(false);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
+        ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        ring.setStroke(Ui.dp(c, 1), s.sub);
+        mark.setBackground(ring);
+        note.addView(mark, new LayoutParams(Ui.dp(c, 13), Ui.dp(c, 13)));
+        TextView warn = Ui.text(c, s, L.t(c, "Translation may be wrong, please check again"), 11f, s.sub);
+        LayoutParams wp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        wp.leftMargin = Ui.dp(c, 5);
+        note.addView(warn, wp);
+        wheel = new Spin(c, s);
+        wheel.setVisibility(View.INVISIBLE);
+        LayoutParams lp = new LayoutParams(Ui.dp(c, 16), Ui.dp(c, 16));
+        lp.leftMargin = Ui.dp(c, 8);
+        note.addView(wheel, lp);
+        LayoutParams np = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        np.topMargin = Ui.dp(c, 4);
+        addView(note, np);
         box.requestFocus();
+    }
+
+    void working(boolean on) {
+        pending = Math.max(0, pending + (on ? 1 : -1));
+        wheel.setVisibility(pending > 0 ? View.VISIBLE : View.INVISIBLE);
     }
 
     void from(String name) {

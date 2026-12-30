@@ -69,6 +69,7 @@ final class TranslatePanel extends LinearLayout {
         addView(head, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(c, 42)));
 
         final EditText field = new EditText(c);
+        field.setTypeface(Fonts.get(c));
         setOnClickListener(v -> {
             field.setText("");
             listener.found();

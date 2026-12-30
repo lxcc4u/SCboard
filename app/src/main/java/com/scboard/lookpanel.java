@@ -66,6 +66,7 @@ final class LookPanel extends LinearLayout {
         sw.setListener(l::snow);
         snowRow.addView(sw);
         body.addView(snowRow, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(c, 44)));
+        slider(body, "Snow speed", "snowspeed", c.getSharedPreferences("l", Context.MODE_PRIVATE).getInt("snowspeed", 40), l);
 
         LinearLayout glassRow = new LinearLayout(c);
         glassRow.setGravity(Gravity.CENTER_VERTICAL);

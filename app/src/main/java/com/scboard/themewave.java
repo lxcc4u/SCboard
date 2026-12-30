@@ -44,7 +44,7 @@ final class ThemeWave extends View {
 
     void run(Runnable frame, Runnable end) {
         ValueAnimator run = ValueAnimator.ofFloat(0f, 1f);
-        run.setDuration(1000);
+        run.setDuration(700);
         run.setInterpolator(new PathInterpolator(0.45f, 0f, 0.2f, 1f));
         run.addUpdateListener(v -> {
             t = (float) v.getAnimatedValue();
